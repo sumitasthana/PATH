@@ -8,7 +8,7 @@ def code(text): C.append(("code", text.strip("\n")))
 
 
 md(r"""
-# 57. Can our measuring code see a loss of plasticity that is already published?
+# 57. Can our measuring code see a loss of plasticity, and can it see the absence of one?
 
 ## Why this exists
 
@@ -31,29 +31,64 @@ see it.
 This is a test of the measuring code, not of the hypernetwork. If it fails,
 every null result in the paper is uninterpretable, which is why it runs first.
 
-## What it measures
+## Two arms, which is what makes this a test and not a demonstration
 
-Three things, in order of importance.
+The first version of this notebook ran one arm, and three seeds all showed a
+loss of plasticity with all four indicators moving the way a loss predicts.
+That looked like a pass. It is only half an answer.
+
+The problem: the probe fell and the indicators fell, and nothing in that run
+says the indicators would not have fallen anyway. Every long training run
+drifts. A measure that falls in **any** 200-task stream, healthy or not, would
+produce exactly the table we got.
+
+So this notebook runs the same stream twice.
+
+| Arm | What it is | What the probe should do |
+| --- | --- | --- |
+| `plain` | No regulariser. The recipe loss of plasticity is reported under. | Fall |
+| `l2_init` | A pull back towards the weights the network started with | Stay flat |
+
+Pulling weights back towards their starting values is a published way to keep a
+network able to learn (Kumar et al., 2023). The two arms share everything else:
+the same pixel shuffles, the same images, the same probe, the same readers.
+
+Now the indicators have a real test. The question is not "do they agree with
+the probe" but "do they tell the two arms apart":
+
+| | Probe fell (`plain`) | Probe flat (`l2_init`) |
+| --- | --- | --- |
+| Indicator fell | hit | **false alarm** |
+| Indicator held | **miss** | correct pass |
+
+If an indicator falls in both arms, a fall carries no information about which
+arm a model came from. That is a complete result on its own, in a setting with
+no batch normalisation anywhere to argue about.
+
+## What it measures
 
 **1. Does our probe see a loss that is already published?**
 
 The probe forks the model, trains the copy on a task it has never seen for a
 fixed budget, records the accuracy, and throws the copy away. We run it at
-eleven points through a 200-task stream. If the accuracy at the end is below
-the accuracy early on, by more than the measurement's own wobble, our probe can
-detect a loss of plasticity.
+eleven points through a 200-task stream.
 
-**2. Do the indicators fall when the probe falls?**
+**2. Does our stream reproduce the published curve?**
 
-Effective rank, srank and the dormant-unit fraction are read at the same eleven
-points, from the same network, with no training. Now we find out whether they
-track a real loss.
+Separate question, and the first version of this notebook never asked it. The
+published readout is the network's own accuracy on each task **as it learns
+that task**, falling as tasks go by. We now record it. Validating that our
+probe falls is not the same as showing our stream behaves like the one in the
+paper the recipe came from.
 
-**3. Does the noise floor behave at a known answer?**
+**3. Do the indicators separate the two arms?**
 
-The floor is `1.96 * s * sqrt(1/n + 1/n)`. In a setting where we know what the
-answer should be, we can see whether the floor is so wide it hides a real
-effect, or so narrow it passes noise.
+Effective rank, srank and the dormant-unit fraction are read at the same
+eleven points in both arms, with no training.
+
+**4. Does the noise floor behave at a known answer?**
+
+Two yardsticks are printed, not one. See section 7.
 
 ## The setting, and why this one
 
@@ -71,7 +106,9 @@ such statistics, so nothing in this notebook can be blamed on that artifact.
 The features read for the rank measures are the 2,000 numbers entering the
 final layer, on 256 fixed images, which is a 256 by 2,000 matrix. The paper
 reads a 256 by 2,048 matrix. The shapes match on purpose, so the numbers are
-on the same scale.
+on the same scale. One consequence: srank can never exceed 256, and it reads
+about 247 in a healthy network, so it is nearly pinned against its own ceiling
+and has little room to move. The paper says the same about the matched route.
 
 ## What stays at the paper's values
 
@@ -86,15 +123,27 @@ Everything about the model and the data. That is the point: this is a
 different setting, chosen because somebody else already found a loss of
 plasticity in it.
 
-One thing changes that is worth flagging. **The reference point is task 20, not
-task 0.** Task 0 is the untrained network. Comparing the end of a stream
-against an untrained network mixes two different things: the effect of having
-learned 200 tasks, which we want, and the difference between an untrained
-network and a trained one, which we do not. Almost any trained network beats a
-random one, so a task-0 reference is biased towards finding no loss. Task 20 is
-the first reading point where the network is a working learner, and a loss of
-plasticity is a working learner getting worse. Task 0 is still recorded, for
-comparison with the paper's own endpoint, and it never decides the gate.
+Two choices worth flagging.
+
+**The reference point is task 20, not task 0.** Task 0 is the untrained
+network. Comparing the end of a stream against an untrained network mixes two
+different things: the effect of having learned 200 tasks, which we want, and
+the difference between an untrained network and a trained one, which we do not.
+Almost any trained network beats a random one, so a task-0 reference is biased
+towards finding no loss. Task 20 is the first reading point where the network
+is a working learner, and a loss of plasticity is a working learner getting
+worse. Task 0 is still recorded, for comparison with the paper's own endpoint,
+and it never decides the gate.
+
+**Each seed draws its own pixel shuffles and its own image subsets.** The first
+version shared one set of shuffles across all three seeds, so the seeds differed
+only in how the network was initialised and the order batches arrived. They
+were three runs of one experiment rather than three experiments. The two arms
+still share a seed's draws, so `plain` and `l2_init` stay paired and differ only
+in the regulariser.
+
+That change makes the numbers incomparable with the first run, so this one
+carries a new `RUN_LABEL` and the old results stay where they are.
 """)
 
 md("## 1. Load the code")
@@ -204,15 +253,31 @@ code(r'''
 STUDY_ID = "known_loss_validation_v1"
 BUCKET = "uncle-experiments"
 
-# Names this exact protocol. Any change below that would make the numbers
-# incomparable needs a new label, because finished runs are matched by identity
-# inside one shared file and two protocols would mix silently.
-RUN_LABEL = "permuted_mnist_mlp_200"
+# Names this exact protocol. The first run of this notebook used one arm and
+# one set of pixel shuffles shared by all three seeds. Both changed, so the new
+# numbers cannot share a file with the old ones and this gets a new label. The
+# earlier results stay under "permuted_mnist_mlp_200" and are not overwritten.
+RUN_LABEL = "permuted_mnist_mlp_200_paired"
 
 RESUME_KEY = f"uncle/known_loss/{STUDY_ID}/{RUN_LABEL}.jsonl"
 SAVE_EVERY = 10
 
 SEEDS = [0, 1, 2]
+
+# --- the two arms ----------------------------------------------------------
+
+# (name, how hard to pull the weights back towards where they started).
+#
+# The plain arm is the published recipe for producing a loss of plasticity. The
+# l2_init arm adds a pull back towards the starting weights, which is a
+# published way of preventing it (Kumar et al., 2023). Everything else is
+# shared, so the two arms differ by this number alone.
+#
+# If the l2_init arm still loses plasticity, this strength is too weak: raise
+# it, give the run a new RUN_LABEL, and start again. If it loses the ability to
+# learn the stream at all, table 5 will show it and the strength is too strong.
+L2_INIT_STRENGTH = 0.01
+ARMS = [("plain", 0.0), ("l2_init", L2_INIT_STRENGTH)]
 
 # --- the stream ------------------------------------------------------------
 
@@ -231,8 +296,9 @@ STREAM_BATCH = 16
 
 # Plain SGD, no momentum, no weight decay. All three matter. Weight decay pulls
 # weights back towards zero and is known to protect against the loss this
-# notebook is trying to produce, so adding it would hide the effect we came to
-# find. The step size is the second dial to raise if the gate fails.
+# notebook is trying to produce in the plain arm, so adding it would blur the
+# two arms together. The step size is the second dial to raise if the gate
+# fails.
 STREAM_RATE = 0.03
 
 # --- the reading points ----------------------------------------------------
@@ -246,6 +312,10 @@ POINTS = list(range(0, TASKS + 1, 20))
 # first point where the network is a working learner, which is what a loss of
 # plasticity is about. Point 0 is still recorded and reported beside it.
 REFERENCE_POINT = 20
+
+# The reading points used to measure how much the probe wanders from one point
+# to the next. See section 7 for why this second yardstick exists.
+MIDDLE_POINTS = [p for p in POINTS if REFERENCE_POINT < p < POINTS[-1]]
 
 # --- the probe -------------------------------------------------------------
 
@@ -273,14 +343,17 @@ CHANCE = 0.10
 # anything. Below this the probe measured the step budget, not the model.
 CHANCE_MARGIN = 0.10
 
-# Fixed draws. Changing any of these makes new numbers incomparable with old.
+# Fixed draws. Each seed now gets its own pixel shuffles and its own image
+# subsets, so the three seeds are three experiments rather than three runs of
+# one. The two arms of a seed share its draws, so they stay paired.
 PERMUTATION_SEED = 5701   # which pixel shuffle each task gets
 SPLIT_SEED = 5702         # which images land in which split
 PROBE_SEED_BASE = 5703    # the fork's batch order and its fresh head
 
-RUNS = [(seed,) for seed in SEEDS]
-print(f"{len(SEEDS)} seeds, {TASKS} tasks each, read at {len(POINTS)} points: {POINTS}")
+print(f"{len(SEEDS)} seeds x {len(ARMS)} arms, {TASKS} tasks each, "
+      f"read at {len(POINTS)} points: {POINTS}")
 print(f"Gate compares point {POINTS[-1]} against point {REFERENCE_POINT}.")
+print(f"Arms: {[name for name, _ in ARMS]}")
 ''')
 
 md(r"""
@@ -327,15 +400,18 @@ store = R2Store.connect(secret("R2_ENDPOINT"), BUCKET,
 print("Connected to R2 bucket", BUCKET)
 
 
-def checkpoint_key(seed, point):
-    """Where one seed's network at one reading point lives in R2.
+def checkpoint_key(seed, arm, point):
+    """Where one network at one reading point lives in R2.
 
     Every reading point is saved, not only the first and the last. The
     published hypernetwork streams kept boundaries 0, 9 and 10 only, which is
     why the probe cannot be read in the middle of those streams today without
-    retraining them. Do not repeat that here.
+    retraining them. Do not repeat that.
+
+    The arm is in the path, so the two arms of a seed never collide, and so do
+    the old single-arm checkpoints of the first run.
     """
-    return f"uncle/checkpoints/{STUDY_ID}/seed_{seed}/t_{point}.pt"
+    return f"uncle/checkpoints/{STUDY_ID}/{RUN_LABEL}/seed_{seed}/{arm}/t_{point}.pt"
 ''')
 
 md(r"""
@@ -355,6 +431,12 @@ The 60,000 training images are split once and never re-split:
 
 The 10,000 test images are the fork's final score, and 256 of them are the
 fixed pictures the indicators are read on.
+
+**Each seed draws its own pixel shuffles and its own image subsets.** The first
+version of this notebook shared one draw across all three seeds, which made
+them three runs of one experiment rather than three experiments. The two arms
+of a seed still share its draw, so they remain paired and differ only in the
+regulariser.
 
 The probe's permutation is drawn separately and never enters the stream, so
 every reading asks the network to learn something it has not seen.
@@ -388,41 +470,63 @@ STREAM_X, STREAM_Y = TRAIN_X[:50000], TRAIN_Y[:50000]
 PROBE_TRAIN_X, PROBE_TRAIN_Y = TRAIN_X[50000:52000], TRAIN_Y[50000:52000]
 PROBE_VAL_X, PROBE_VAL_Y = TRAIN_X[52000:53000], TRAIN_Y[52000:53000]
 
-# One pixel shuffle per task, plus one more the stream never learns, which is
-# the one every probe is asked to fit. Drawn on the CPU from a generator seeded
-# here, so two sessions and two seeds get the same permutations and only the
-# network differs.
-stream_rng = torch.Generator().manual_seed(PERMUTATION_SEED)
-PERMUTATIONS = [torch.randperm(784, generator=stream_rng).to(DEVICE)
-                for _ in range(TASKS + 1)]
-PROBE_PERMUTATION = PERMUTATIONS[-1]
-PERMUTATIONS = PERMUTATIONS[:-1]
+# One seed's draw at a time lives here. The training and reading functions below
+# read it rather than taking five extra arguments each, and `use_seed` is the
+# single place that fills it. Call `use_seed` before touching any of them.
+S = {}
 
-# Which 6,000 stream images each task uses. Fixed, so two seeds see the same
-# pictures in the same task and differ only in how the network started.
-split_rng = torch.Generator().manual_seed(SPLIT_SEED)
-TASK_ROWS = [torch.randperm(len(STREAM_X), generator=split_rng)[:IMAGES_PER_TASK].to(DEVICE)
-             for _ in range(TASKS)]
 
-# The 256 fixed pictures the indicators are read on, in two sets. The probe set
-# is the task every probe has to fit; the first-task set is one the network has
-# actually learned. Reading both separates "the features for this data changed"
-# from "the features changed".
-picked = torch.randperm(len(TEST_X), generator=torch.Generator().manual_seed(SPLIT_SEED))[:INDICATOR_IMAGES]
-INDICATOR_SETS = {
-    "probe_task": TEST_X[picked.to(DEVICE)][:, PROBE_PERMUTATION],
-    "first_task": TEST_X[picked.to(DEVICE)][:, PERMUTATIONS[0]],
-}
-print(f"{TASKS} stream permutations, 1 held-out probe permutation, "
-      f"{INDICATOR_IMAGES} fixed pictures per indicator set")
+def use_seed(seed):
+    """Draw this seed's pixel shuffles, image subsets and indicator pictures.
+
+    Everything here depends on the run seed, so two seeds are two experiments
+    and not two runs of one. Nothing here depends on the arm, so a seed's two
+    arms see exactly the same tasks in the same order and differ only in the
+    regulariser.
+    """
+    # One shuffle per task, plus one more the stream never learns, which is the
+    # one every probe is asked to fit. Drawn on the CPU so the values do not
+    # depend on the device or on how much randomness has already been used.
+    stream_rng = torch.Generator().manual_seed(PERMUTATION_SEED + seed)
+    permutations = [torch.randperm(784, generator=stream_rng).to(DEVICE)
+                    for _ in range(TASKS + 1)]
+
+    # Which 6,000 stream images each task uses.
+    split_rng = torch.Generator().manual_seed(SPLIT_SEED + seed)
+    task_rows = [torch.randperm(len(STREAM_X), generator=split_rng)[:IMAGES_PER_TASK].to(DEVICE)
+                 for _ in range(TASKS)]
+
+    # The 256 fixed pictures the indicators are read on, in two sets. The probe
+    # set is the task every probe has to fit; the first-task set is one the
+    # network has actually learned. Reading both separates "the features for
+    # unfamiliar input changed" from "the features changed", which one set
+    # alone cannot tell apart.
+    picked = torch.randperm(len(TEST_X),
+                            generator=torch.Generator().manual_seed(SPLIT_SEED + seed))[:INDICATOR_IMAGES]
+    picked = picked.to(DEVICE)
+
+    S.clear()
+    S.update(seed=seed,
+             permutations=permutations[:TASKS],
+             probe_permutation=permutations[-1],
+             task_rows=task_rows,
+             indicator_sets={"probe_task": TEST_X[picked][:, permutations[-1]],
+                             "first_task": TEST_X[picked][:, permutations[0]]})
+
+
+use_seed(SEEDS[0])
+print(f"{TASKS} stream permutations per seed, 1 held-out probe permutation, "
+      f"{INDICATOR_IMAGES} fixed pictures in each of "
+      f"{len(S['indicator_sets'])} indicator sets")
 ''')
 
 md(r"""
 ## 5. The network, the stream, the probe and the indicators
 
-Four pieces. The network is deliberately plain. The stream trains it. The probe
-forks it and measures what it can still learn. The indicator reader looks at it
-and trains nothing.
+Four pieces. The network is deliberately plain. The stream trains it, and now
+also reports how well it did on each task while learning it. The probe forks it
+and measures what it can still learn. The indicator reader looks at it and
+trains nothing.
 """)
 
 code(r'''
@@ -454,25 +558,45 @@ class MLP(nn.Module):
         return (scores, features) if return_features else scores
 
 
-def learn_task(model, optimiser, task, generator):
-    """One pass over this task's 6,000 images, in batches of 16.
+def learn_task(model, optimiser, task, generator, initial, strength):
+    """One pass over this task's 6,000 images, and how well it did on them.
 
     The pixels are shuffled by this task's own permutation on the way in. The
     batch order comes from `generator`, which belongs to the stream, so the
     stream's randomness is never touched by a measurement taken beside it.
+
+    `strength` is the pull back towards `initial`, the weights the network
+    started with. At 0 this is the plain arm. Above 0 a term is added to the
+    loss for every weight, growing with how far that weight has moved from
+    where it began, which is a published way of keeping a network able to learn.
+
+    The number returned is the share of pictures the network labelled correctly
+    **before** each update landed, averaged over the task. That is the readout
+    the published permuted-MNIST work reports: it falls as tasks go by when a
+    network is losing plasticity. It costs nothing, because the scores it reads
+    were already computed for the update.
     """
-    rows = TASK_ROWS[task]
+    rows = S["task_rows"][task]
     order = rows[torch.randperm(len(rows), generator=generator, device=DEVICE)]
-    permutation = PERMUTATIONS[task]
+    permutation = S["permutations"][task]
     loss_function = nn.CrossEntropyLoss()
     model.train()
+    right, seen = 0, 0
     for start in range(0, len(order), STREAM_BATCH):
         batch = order[start:start + STREAM_BATCH]
+        labels = STREAM_Y[batch]
         scores = model(STREAM_X[batch][:, permutation])
-        loss = loss_function(scores, STREAM_Y[batch])
+        right += int((scores.argmax(1) == labels).sum())
+        seen += len(batch)
+        loss = loss_function(scores, labels)
+        if strength:
+            drift = sum(((now - began) ** 2).sum()
+                        for now, began in zip(model.parameters(), initial))
+            loss = loss + 0.5 * strength * drift
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         optimiser.step()
+    return right / seen
 
 
 @torch.no_grad()
@@ -494,13 +618,17 @@ def probe_once(model, rate, seed):
     The copy is trained for a fixed budget and then thrown away, so this
     measurement cannot change the model it measures. `seed` fixes the batch
     order and the fresh output layer. It depends on the repetition and never on
-    the reading point, so two reading points differ only by the state of the
+    the reading point or the arm, so two points differ only by the state of the
     network being probed.
 
     The output layer is drawn fresh for every probe. The ten digits are the
     same in every task, so a kept head would carry an answer the probe did not
     have to learn, and the measurement would read part of what the stream
     already taught rather than what the network can still learn now.
+
+    No pull back towards the starting weights is applied here, in either arm.
+    The probe asks what the model in front of it can learn, not what the
+    training recipe would have done next.
     """
     fork = copy.deepcopy(model).to(DEVICE)
     generator = torch.Generator(device=DEVICE).manual_seed(seed)
@@ -518,36 +646,41 @@ def probe_once(model, rate, seed):
     for _ in range(PROBE_STEPS):
         batch = torch.randint(len(PROBE_TRAIN_X), (PROBE_BATCH,),
                               generator=generator, device=DEVICE)
-        scores = fork(PROBE_TRAIN_X[batch][:, PROBE_PERMUTATION])
+        scores = fork(PROBE_TRAIN_X[batch][:, S["probe_permutation"]])
         loss = loss_function(scores, PROBE_TRAIN_Y[batch])
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         optimiser.step()
     return {
         # The rate is chosen on this one, which the model never trained on.
-        "validation_accuracy": accuracy(fork, PROBE_VAL_X, PROBE_VAL_Y, PROBE_PERMUTATION),
+        "validation_accuracy": accuracy(fork, PROBE_VAL_X, PROBE_VAL_Y, S["probe_permutation"]),
         # And reported from this one, which neither the probe nor the chooser
         # has seen. Choosing and reporting on the same split would let a lucky
         # rate inflate the score.
-        "test_accuracy": accuracy(fork, TEST_X, TEST_Y, PROBE_PERMUTATION),
+        "test_accuracy": accuracy(fork, TEST_X, TEST_Y, S["probe_permutation"]),
     }
 
 
 @torch.no_grad()
 def read_indicators(model):
-    """Effective rank, srank and the dormant fraction, on the fixed pictures.
+    """Effective rank, srank and the dormant fraction, on both fixed sets.
 
     Nothing is trained and nothing is changed. Evaluation mode is forced and put
     back afterwards, the same way the library's own readers do it.
 
     The three come from `uncle` unchanged. Rewriting them here would test a
     copy of the code rather than the code the paper's numbers came from.
+
+    Both image sets are read and both are printed in section 7. If the unseen
+    task's reading collapses while the learned task's reading holds, these
+    measures are reporting something about unfamiliar input rather than about
+    the network's health, and one set alone cannot tell those apart.
     """
     was_training = model.training
     model.eval()
     record = {}
     try:
-        for name, images in INDICATOR_SETS.items():
+        for name, images in S["indicator_sets"].items():
             features = []
             for start in range(0, len(images), 128):
                 _, captured = model(images[start:start + 128], return_features=True)
@@ -574,39 +707,43 @@ def read_indicators(model):
 ''')
 
 md(r"""
-## 6. Run the streams
+## 6. Run both arms
 
-One seed at a time. The network learns 200 permutations in sequence, and at
-every twentieth task it stops, saves itself to R2, takes five probe
-repetitions at each of three learning rates, and reads the three indicators.
+Six streams: three seeds, two arms each. Within a seed the two arms see
+identical tasks in identical order and differ only in the pull back towards the
+starting weights.
+
+Each stream learns 200 permutations, and at every twentieth task it stops,
+saves itself to R2, takes five probe repetitions at each of three learning
+rates, and reads the indicators on both image sets.
 
 **Resuming.** Finished probe runs are matched one at a time by identity and
-skipped, and the stream itself restarts from the last reading point saved in
-R2. So an interrupted session continues instead of starting again. The one
-thing a resume does not reproduce is the batch order inside the tasks that
-follow the restart, because the stream's generator is re-seeded from the
-reading point rather than carried across sessions.
+skipped, and each stream restarts from the last reading point saved in R2. So
+an interrupted session continues instead of starting again. The one thing a
+resume does not reproduce is the batch order inside the tasks that follow the
+restart, because the stream's generator is re-seeded from the reading point
+rather than carried across sessions.
 
-**The gate.** After the first seed reaches the reference point, the cell checks
-that the probe actually learned something there. If it sits at chance, the
-budget was too small, every later reading would measure the budget instead of
-the network, and the session stops rather than spending the rest of the run on
-a void result.
+**The gate.** After the first plain stream reaches the reference point, the
+cell checks that the probe actually learned something there. If it sits at
+chance, the budget was too small, every later reading would measure the budget
+instead of the network, and the session stops rather than spending the rest of
+the run on a void result.
 """)
 
 code(r'''
 def identity(run):
     """Everything that makes one probe run different from another."""
-    return (run["seed"], run["point"], run["learning_rate"], run["repetition"])
+    return (run["seed"], run["arm"], run["point"], run["learning_rate"], run["repetition"])
 
 
 def probe_seed(repetition):
     """Fixes the fork's batch order and its fresh output layer.
 
-    Depends on the repetition and never on the reading point, so two points
-    differ only by the state of the network. Repetitions have to differ, or the
-    spread they measure is too small and the floor built from it lets anything
-    through.
+    Depends on the repetition and never on the reading point or the arm, so two
+    points differ only by the state of the network. Repetitions have to differ,
+    or the spread they measure is too small and the floor built from it lets
+    anything through.
     """
     return PROBE_SEED_BASE + 1000 * repetition
 
@@ -627,9 +764,12 @@ else:
 PARTIAL.write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
 done = {identity(r) for r in results}
 new_runs = 0
+# One list of per-task stream accuracies per (seed, arm). Saved inside the
+# checkpoints, so a resumed session keeps the part already measured.
+curves = {}
 
 
-def scores_at(seed, point):
+def scores_at(seed, arm, point):
     """One test accuracy per repetition, after the rate is chosen.
 
     The rate is chosen on the validation split and the number returned comes
@@ -638,7 +778,7 @@ def scores_at(seed, point):
     out = []
     for repetition in range(REPETITIONS):
         runs = [r for r in results
-                if r["seed"] == seed and r["point"] == point
+                if r["seed"] == seed and r["arm"] == arm and r["point"] == point
                 and r["repetition"] == repetition]
         if len(runs) == len(RATES):
             best = max(runs, key=lambda r: r["validation_accuracy"])
@@ -646,15 +786,15 @@ def scores_at(seed, point):
     return out
 
 
-def check_learned(seed):
+def check_learned(seed, arm):
     """Stop the session if the probe never learned anything at the reference point.
 
     A probe sitting at chance says the step budget was too small. Nothing below
     this point can be read, so there is no reason to keep paying for it.
     """
-    values = scores_at(seed, REFERENCE_POINT)
+    values = scores_at(seed, arm, REFERENCE_POINT)
     mean = sum(values) / len(values)
-    print(f"  gate: seed {seed}, t = {REFERENCE_POINT}: mean probe accuracy "
+    print(f"  gate: seed {seed} {arm}, t = {REFERENCE_POINT}: mean probe accuracy "
           f"{mean:.4f} against chance {CHANCE:.2f}")
     if mean <= CHANCE + CHANCE_MARGIN:
         raise RuntimeError(
@@ -664,11 +804,11 @@ def check_learned(seed):
     print("  gate passed: the probe learned the held-out task.")
 
 
-def measure(model, seed, point, bar):
+def measure(model, seed, arm, point, bar):
     """Every rate and repetition at one reading point, plus the indicators."""
     global new_runs
     todo = [(rate, repetition) for repetition in range(REPETITIONS) for rate in RATES
-            if (seed, point, rate, repetition) not in done]
+            if (seed, arm, point, rate, repetition) not in done]
     if not todo:
         return
     indicators = read_indicators(model)
@@ -676,10 +816,11 @@ def measure(model, seed, point, bar):
         bar.set_postfix_str(f"probe t={point} lr={rate:g} rep {repetition + 1}")
         started = time.perf_counter()
         run = probe_once(model, rate, probe_seed(repetition))
-        run.update(seed=seed, point=point, learning_rate=rate, repetition=repetition,
-                   minutes=(time.perf_counter() - started) / 60,
+        run.update(seed=seed, arm=arm, point=point, learning_rate=rate,
+                   repetition=repetition, minutes=(time.perf_counter() - started) / 60,
                    device=GPU_NAME, run_label=RUN_LABEL, code_revision=HEAD,
-                   stream_rate=STREAM_RATE, probe_steps=PROBE_STEPS, **indicators)
+                   stream_rate=STREAM_RATE, probe_steps=PROBE_STEPS,
+                   l2_init=dict(ARMS)[arm], **indicators)
         results.append(run)
         done.add(identity(run))
         with PARTIAL.open("a", encoding="utf-8") as handle:
@@ -689,24 +830,30 @@ def measure(model, seed, point, bar):
             store.upload(PARTIAL, RESUME_KEY, overwrite=True)
 
 
-def run_stream(seed, bar):
+def run_stream(seed, arm, strength, bar):
     """Train one network through the whole stream, measuring as it goes."""
     torch.manual_seed(seed)
     model = MLP().to(DEVICE)
+    # Where the weights started. The l2_init arm is pulled back towards this
+    # and the plain arm ignores it. Detached clones, so the pull is towards a
+    # fixed point and not towards something that moves with the model.
+    initial = [p.detach().clone() for p in model.parameters()]
     optimiser = torch.optim.SGD(model.parameters(), lr=STREAM_RATE)
+    curve = []
 
-    # Restart from the furthest reading point this seed already has in R2.
+    # Restart from the furthest reading point this stream already has in R2.
     start_at = 0
     for point in reversed(POINTS):
-        if store.info(checkpoint_key(seed, point)) is not None:
-            payload = torch.load(store.download(checkpoint_key(seed, point), CACHE),
+        if store.info(checkpoint_key(seed, arm, point)) is not None:
+            payload = torch.load(store.download(checkpoint_key(seed, arm, point), CACHE),
                                  map_location=DEVICE, weights_only=True)
             model.load_state_dict(payload["model"])
             optimiser.load_state_dict(payload["optimiser"])
+            curve = list(payload.get("curve", []))
             start_at = point
             # So the bar shows the whole stream, not only this session's share.
             bar.update(point)
-            print(f"seed {seed}: resuming the stream from t = {point}")
+            print(f"seed {seed} {arm}: resuming the stream from t = {point}")
             break
 
     generator = torch.Generator(device=DEVICE).manual_seed(10_000 + seed)
@@ -716,33 +863,39 @@ def run_stream(seed, bar):
         if point > start_at or point == 0:
             # Catch up to this reading point, one task at a time.
             for task in range(max(start_at, 0), point):
-                learn_task(model, optimiser, task, generator)
+                curve.append(learn_task(model, optimiser, task, generator,
+                                        initial, strength))
                 bar.update(1)
             start_at = point
-        if store.info(checkpoint_key(seed, point)) is None:
-            local = CACHE / f"seed_{seed}_t_{point}.pt"
+        if store.info(checkpoint_key(seed, arm, point)) is None:
+            local = CACHE / f"seed_{seed}_{arm}_t_{point}.pt"
             torch.save({"model": model.state_dict(),
-                        "optimiser": optimiser.state_dict()}, local)
-            store.upload(local, checkpoint_key(seed, point), overwrite=True)
+                        "optimiser": optimiser.state_dict(),
+                        "curve": curve}, local)
+            store.upload(local, checkpoint_key(seed, arm, point), overwrite=True)
             local.unlink()
-        measure(model, seed, point, bar)
+        measure(model, seed, arm, point, bar)
+    curves[(seed, arm)] = curve
     store.upload(PARTIAL, RESUME_KEY, overwrite=True)
 
 
-gate_checked = len(scores_at(SEEDS[0], REFERENCE_POINT)) == REPETITIONS
+gate_checked = len(scores_at(SEEDS[0], ARMS[0][0], REFERENCE_POINT)) == REPETITIONS
 if gate_checked:
     print("Gate already passed in an earlier session.")
 
 began = time.perf_counter()
 for seed in SEEDS:
-    bar = tqdm(total=TASKS, desc=f"seed {seed}", unit="task")
-    try:
-        run_stream(seed, bar)
-    finally:
-        bar.close()
-    if not gate_checked:
-        check_learned(seed)
-        gate_checked = True
+    # One draw per seed, shared by that seed's two arms.
+    use_seed(seed)
+    for arm, strength in ARMS:
+        bar = tqdm(total=TASKS, desc=f"seed {seed} {arm:>8}", unit="task")
+        try:
+            run_stream(seed, arm, strength, bar)
+        finally:
+            bar.close()
+        if not gate_checked:
+            check_learned(seed, arm)
+            gate_checked = True
 print(f"\nFinished in {(time.perf_counter() - began) / 60:.1f} minutes. "
       f"{len(results)} probe runs in total.")
 ''')
@@ -750,120 +903,255 @@ print(f"\nFinished in {(time.perf_counter() - began) / 60:.1f} minutes. "
 md(r"""
 ## 7. The result
 
-Three tables.
+Five tables.
 
-Table 1 is the probe: what the network could still learn at each reading point.
-**Higher is better**, so a falling column is a loss of plasticity.
+**Table 1** is the probe in both arms: what each network could still learn at
+each reading point. Higher is better, so a falling row is a loss of plasticity.
 
-Table 2 is the decision. It compares the last reading point against task 20,
-the first point where the network is a working learner. Task 0 is shown beside
-it but does not decide anything, because an untrained network is a different
-kind of thing and almost everything beats it.
+**Table 2** is the decision, and it prints **two yardsticks** rather than one.
 
-Table 3 is what we came for: whether the indicators moved with the probe.
+The noise floor is built from five forks of the same network on the same task.
+Those five differ only in batch order and in how the fresh output layer was
+drawn, so the floor answers "how much do two forks of one model disagree?"
+That is not quite the question. Between two reading points the network itself
+has moved, and the reading wanders more than the forks do.
+
+So a second yardstick is printed beside it: the drift band. A straight line is
+fitted through the middle reading points, and the spread of what is left over
+after removing that line is the wobble from one reading point to the next. The
+line has to be removed first, or a real downward trend would be counted as
+noise and the yardstick would hide the very effect it is meant to test.
+
+A change is called real only if it clears both.
+
+**Table 3** is the indicators, in both arms and on **both** image sets. The
+probe set is the task the network has never seen. The first-task set is one it
+learned. If the probe set collapses while the first-task set holds, these
+measures are reporting unfamiliar input rather than network health.
+
+**Table 4** is the separation test: can an indicator tell the two arms apart?
+
+**Table 5** is the stream's own accuracy on each task while learning it, which
+is the readout the published permuted-MNIST work reports.
 """)
 
 code(r'''
 import statistics
 
 FIRST, LAST = REFERENCE_POINT, POINTS[-1]
-WIDTH = 86
+WIDTH = 100
+ARM_NAMES = [name for name, _ in ARMS]
 
 
 def rule(title):
     print(f"\n{title}\n" + "-" * WIDTH)
 
 
-def indicator_at(seed, point, key):
+def indicator_at(seed, arm, point, key):
     """One indicator value at one reading point. Every row carries the same one."""
-    rows = [r[key] for r in results if r["seed"] == seed and r["point"] == point and key in r]
+    rows = [r[key] for r in results
+            if r["seed"] == seed and r["arm"] == arm and r["point"] == point and key in r]
     return rows[0] if rows else None
 
 
+def drift_band(seed, arm):
+    """How far the probe wanders between reading points, as a 95 percent band.
+
+    A straight line is fitted through the middle reading points and removed
+    before the spread is taken. Without that step a genuine downward trend
+    would be counted as wobble, and the yardstick would grow with the very
+    effect it exists to test.
+
+    The band is 1.96 * s * sqrt(2) because it covers a difference between two
+    single reading points, where the noise floor covers a difference between
+    two means of five forks.
+    """
+    pairs = [(p, statistics.mean(scores_at(seed, arm, p)))
+             for p in MIDDLE_POINTS if len(scores_at(seed, arm, p)) >= 2]
+    if len(pairs) < 4:
+        return float("nan")
+    xs = [p for p, _ in pairs]
+    ys = [v for _, v in pairs]
+    mean_x, mean_y = statistics.mean(xs), statistics.mean(ys)
+    sxx = sum((x - mean_x) ** 2 for x in xs)
+    sxy = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
+    slope = sxy / sxx if sxx else 0.0
+    residuals = [y - (mean_y + slope * (x - mean_x)) for x, y in zip(xs, ys)]
+    return 1.96 * statistics.stdev(residuals) * math.sqrt(2)
+
+
 print("=" * WIDTH)
-print(f"KNOWN LOSS REGIME, {STUDY_ID}".center(WIDTH))
+print(f"KNOWN LOSS REGIME, {STUDY_ID}, {RUN_LABEL}".center(WIDTH))
 print(f"{len(results)} probe runs | permuted MNIST, {TASKS} tasks, "
-      f"{len(SEEDS)} seeds".center(WIDTH))
+      f"{len(SEEDS)} seeds x {len(ARMS)} arms".center(WIDTH))
 print("=" * WIDTH)
 
 rule("TABLE 1. Probe accuracy at each reading point. HIGHER IS BETTER.")
-header = f"{'seed':>6}" + "".join(f"{('t=' + str(p)):>9}" for p in POINTS)
-print(header)
+print(f"{'arm':>9}{'seed':>6}" + "".join(f"{('t=' + str(p)):>8}" for p in POINTS))
 print("-" * WIDTH)
-for seed in SEEDS:
-    cells = []
-    for point in POINTS:
-        values = scores_at(seed, point)
-        cells.append(f"{statistics.mean(values):>9.4f}" if values else f"{'-':>9}")
-    print(f"{seed:>6}" + "".join(cells))
+for arm in ARM_NAMES:
+    for seed in SEEDS:
+        cells = []
+        for point in POINTS:
+            values = scores_at(seed, arm, point)
+            cells.append(f"{statistics.mean(values):>8.4f}" if values else f"{'-':>8}")
+        print(f"{arm:>9}{seed:>6}" + "".join(cells))
 print("-" * WIDTH)
-print(f"Chance is {CHANCE:.2f}. Each cell is the mean of {REPETITIONS} forks, each the best")
-print("of three learning rates chosen on a validation split the fork never trained on.")
+print(f"Chance is {CHANCE:.2f}. Each cell is the mean of {REPETITIONS} forks, each the best of three")
+print("learning rates chosen on a validation split the fork never trained on.")
+print("plain should fall. l2_init should stay flat; it is pulled back towards its starting weights.")
 
-rule(f"TABLE 2. The decision, t = {LAST} against t = {FIRST}")
-print(f"{'seed':>6}{'t=0':>9}{('t=' + str(FIRST)):>9}{('t=' + str(LAST)):>9}"
-      f"{'change':>10}{'floor':>9}{'past':>7}  verdict")
+rule(f"TABLE 2. The decision, t = {LAST} against t = {FIRST}, against two yardsticks")
+print(f"{'arm':>9}{'seed':>6}{'t=0':>9}{('t=' + str(FIRST)):>9}{('t=' + str(LAST)):>9}"
+      f"{'change':>9}{'floor':>9}{'drift':>9}  verdict")
 print("-" * WIDTH)
 rows = []
-for seed in SEEDS:
-    early, late = scores_at(seed, FIRST), scores_at(seed, LAST)
-    untrained = scores_at(seed, 0)
-    if len(early) < 2 or len(late) < 2:
-        print(f"{seed:>6}  not finished")
-        continue
-    mean_early, mean_late = statistics.mean(early), statistics.mean(late)
-    change = mean_late - mean_early
-    spread = statistics.stdev(early)
-    floor = noise_floor(spread, spread, len(early), len(late))
-    past = abs(change) > floor
-    # The probe reports accuracy, so a FALL is the loss. This is the opposite
-    # of the random-label measurement in notebook 56, where the number is a
-    # training loss and a RISE is the loss.
-    valid = mean_early > CHANCE + CHANCE_MARGIN
-    verdict = ("VOID, the probe never learned" if not valid else
-               "PLASTICITY LOSS" if past and change < 0 else
-               "no loss, it learns more" if past else
-               "NO FINDING, inside the floor")
-    rows.append({"seed": seed, "t0": statistics.mean(untrained) if untrained else None,
-                 "t_first": mean_early, "t_last": mean_late, "change": change,
-                 "noise_floor": floor, "exceeds_floor": past, "verdict": verdict})
-    print(f"{seed:>6}{(statistics.mean(untrained) if untrained else float('nan')):>9.4f}"
-          f"{mean_early:>9.4f}{mean_late:>9.4f}{change:>10.4f}{floor:>9.4f}"
-          f"{('yes' if past else 'no'):>7}  {verdict}")
-print("-" * WIDTH)
-losses = sum(1 for r in rows if r["verdict"] == "PLASTICITY LOSS")
-print(f"{losses} of {len(rows)} seeds show a loss of plasticity past their own floor.")
-print("GATE PASSED." if losses == len(rows) and rows else
-      "GATE NOT PASSED. Raise STREAM_RATE first, then TASKS. Do not change the")
-if not (losses == len(rows) and rows):
-    print("indicator code to make this pass.")
-
-rule("TABLE 3. Did the indicators move with the probe?")
-print(f"{'seed':>6}{'measure':>22}{('t=' + str(FIRST)):>12}{('t=' + str(LAST)):>12}"
-      f"{'change':>12}  predicted")
-print("-" * WIDTH)
-MEASURES = [("effective_rank_probe_task", "down"), ("srank_probe_task", "down"),
-            ("dormant_0.01_probe_task", "up"), ("dormant_0.1_probe_task", "up")]
-for seed in SEEDS:
-    for key, expected in MEASURES:
-        early, late = indicator_at(seed, FIRST, key), indicator_at(seed, LAST, key)
-        if early is None or late is None:
+for arm in ARM_NAMES:
+    for seed in SEEDS:
+        early, late = scores_at(seed, arm, FIRST), scores_at(seed, arm, LAST)
+        untrained = scores_at(seed, arm, 0)
+        if len(early) < 2 or len(late) < 2:
+            print(f"{arm:>9}{seed:>6}  not finished")
             continue
-        moved = late - early
-        agrees = (moved < 0) if expected == "down" else (moved > 0)
-        print(f"{seed:>6}{key:>22}{early:>12.4f}{late:>12.4f}{moved:>12.4f}"
-              f"  {expected}, {'agrees' if agrees else 'DISAGREES'}")
+        mean_early, mean_late = statistics.mean(early), statistics.mean(late)
+        change = mean_late - mean_early
+        spread = statistics.stdev(early)
+        floor = noise_floor(spread, spread, len(early), len(late))
+        drift = drift_band(seed, arm)
+        # Both yardsticks have to be cleared. The floor alone is the smaller of
+        # the two and on its own it overstates how sure we are.
+        #
+        # The second test is written as "not inside the band" rather than
+        # "outside the band" on purpose. A drift band that could not be
+        # computed, because too few middle points are finished, reads nan, and
+        # every comparison with nan is False. Written the other way round, an
+        # unknown band would block every verdict in the table.
+        clears_floor = abs(change) > floor
+        clears_drift = not (abs(change) <= drift)
+        past = clears_floor and clears_drift
+        # The probe reports accuracy, so a FALL is the loss. This is the
+        # opposite of the random-label measurement in notebook 56, where the
+        # number is a training loss and a RISE is the loss.
+        valid = mean_early > CHANCE + CHANCE_MARGIN
+        verdict = ("VOID, the probe never learned" if not valid else
+                   "PLASTICITY LOSS" if past and change < 0 else
+                   "no loss, it learns more" if past else
+                   "NO FINDING, inside a yardstick")
+        rows.append({"arm": arm, "seed": seed,
+                     "t0": statistics.mean(untrained) if untrained else None,
+                     "t_first": mean_early, "t_last": mean_late, "change": change,
+                     "noise_floor": floor, "drift_band": drift,
+                     "exceeds_both": bool(past), "verdict": verdict})
+        print(f"{arm:>9}{seed:>6}"
+              f"{(statistics.mean(untrained) if untrained else float('nan')):>9.4f}"
+              f"{mean_early:>9.4f}{mean_late:>9.4f}{change:>9.4f}{floor:>9.4f}"
+              f"{drift:>9.4f}  {verdict}")
 print("-" * WIDTH)
-print("Predicted is the direction these measures move when they claim a loss of")
-print("plasticity: rank down, dormant units up. Read this table ONLY if table 2")
-print("passed its gate. With no real loss there is nothing for them to agree with.")
+print("floor: five forks of ONE model on ONE task, so it measures fork-to-fork wobble only.")
+print("drift: how far the probe wanders between reading points, after a fitted line is removed.")
+print("A change counts only if it clears BOTH. Quoting the floor alone overstates the case.")
+
+lost = {arm: sum(1 for r in rows if r["arm"] == arm and r["verdict"] == "PLASTICITY LOSS")
+        for arm in ARM_NAMES}
+finished = {arm: sum(1 for r in rows if r["arm"] == arm) for arm in ARM_NAMES}
+for arm in ARM_NAMES:
+    print(f"{arm:>9}: {lost[arm]} of {finished[arm]} seeds lost plasticity past both yardsticks.")
+gate_ok = finished["plain"] and lost["plain"] == finished["plain"]
+print("GATE PASSED: the plain arm loses plasticity, so our probe can see a published loss."
+      if gate_ok else
+      "GATE NOT PASSED. Raise STREAM_RATE first, then TASKS. Do not change the indicator code.")
+if finished.get("l2_init") and lost["l2_init"] == finished["l2_init"]:
+    print("WARNING: l2_init lost plasticity too. L2_INIT_STRENGTH is too weak to make a")
+    print("healthy arm, so table 4 has no healthy column. Raise it and use a new RUN_LABEL.")
+
+MEASURES = [("effective_rank", "down"), ("srank", "down"),
+            ("dormant_0.01", "up"), ("dormant_0.1", "up")]
+SETS = ["probe_task", "first_task"]
+
+rule("TABLE 3. The indicators, both arms, both image sets")
+print(f"{'measure':>16}{'set':>12}{'arm':>9}{'seed':>6}"
+      f"{('t=' + str(FIRST)):>11}{('t=' + str(LAST)):>11}{'change':>11}  predicted")
+print("-" * WIDTH)
+for measure, expected in MEASURES:
+    for image_set in SETS:
+        key = f"{measure}_{image_set}"
+        for arm in ARM_NAMES:
+            for seed in SEEDS:
+                early = indicator_at(seed, arm, FIRST, key)
+                late = indicator_at(seed, arm, LAST, key)
+                if early is None or late is None:
+                    continue
+                moved = late - early
+                agrees = (moved < 0) if expected == "down" else (moved > 0)
+                print(f"{measure:>16}{image_set:>12}{arm:>9}{seed:>6}"
+                      f"{early:>11.4f}{late:>11.4f}{moved:>11.4f}"
+                      f"  {expected}, {'moves that way' if agrees else 'does not'}")
+print("-" * WIDTH)
+print("predicted is the direction a measure moves when it claims a loss of plasticity:")
+print("rank down, dormant units up. probe_task is the unseen task; first_task is one the")
+print("network learned. If probe_task collapses while first_task holds, these measures are")
+print("reading unfamiliar input rather than the health of the network.")
+
+rule("TABLE 4. Can an indicator tell the two arms apart?")
+print(f"{'measure':>16}{'set':>12}{'plain, mean change':>22}{'l2_init, mean change':>22}  separates")
+print("-" * WIDTH)
+separation = []
+for measure, expected in MEASURES:
+    for image_set in SETS:
+        key = f"{measure}_{image_set}"
+        moved = {}
+        for arm in ARM_NAMES:
+            values = []
+            for seed in SEEDS:
+                early = indicator_at(seed, arm, FIRST, key)
+                late = indicator_at(seed, arm, LAST, key)
+                if early is not None and late is not None:
+                    values.append(late - early)
+            moved[arm] = statistics.mean(values) if values else None
+        if moved.get("plain") is None or moved.get("l2_init") is None:
+            continue
+        # A measure separates the arms only if it moves the way a loss predicts
+        # in the arm that lost plasticity, and does not in the arm that did not.
+        fired = {arm: (moved[arm] < 0 if expected == "down" else moved[arm] > 0)
+                 for arm in ARM_NAMES}
+        separates = fired["plain"] and not fired["l2_init"]
+        separation.append({"measure": measure, "image_set": image_set,
+                           "plain": moved["plain"], "l2_init": moved["l2_init"],
+                           "separates": bool(separates)})
+        print(f"{measure:>16}{image_set:>12}{moved['plain']:>22.4f}"
+              f"{moved['l2_init']:>22.4f}  {'YES' if separates else 'no'}")
+print("-" * WIDTH)
+print("YES means the measure fired in the arm that lost plasticity and stayed quiet in the")
+print("arm that did not. A measure that fires in both arms carries no information about")
+print("which arm a model came from, however well it agrees with the probe inside one of them.")
+
+rule("TABLE 5. The stream's own accuracy while learning each task")
+print(f"{'arm':>9}{'seed':>6}{'task 1':>10}{'first 10':>10}{'last 10':>10}{'change':>10}")
+print("-" * WIDTH)
+for arm in ARM_NAMES:
+    for seed in SEEDS:
+        curve = curves.get((seed, arm))
+        if not curve or len(curve) < 20:
+            print(f"{arm:>9}{seed:>6}  not recorded in this session")
+            continue
+        head = statistics.mean(curve[:10])
+        tail = statistics.mean(curve[-10:])
+        print(f"{arm:>9}{seed:>6}{curve[0]:>10.4f}{head:>10.4f}{tail:>10.4f}{tail - head:>10.4f}")
+print("-" * WIDTH)
+print("This is the readout the published permuted-MNIST work reports: the network's own")
+print("accuracy on each task as it learns it. A falling column is the published effect.")
+print("It is recorded during training, so a stream restored from a checkpoint shows only")
+print("the part this session measured plus whatever the checkpoint carried.")
 
 summary = CACHE / f"{RUN_LABEL}_summary.json"
 summary.write_text(json.dumps(
     {"study": STUDY_ID, "run_label": RUN_LABEL, "code_revision": HEAD,
-     "tasks": TASKS, "seeds": SEEDS, "points": POINTS,
+     "tasks": TASKS, "seeds": SEEDS, "arms": ARM_NAMES,
+     "l2_init_strength": L2_INIT_STRENGTH, "points": POINTS,
      "reference_point": REFERENCE_POINT, "stream_rate": STREAM_RATE,
-     "decisions": rows}, indent=2), encoding="utf-8")
+     "decisions": rows, "separation": separation,
+     "stream_curves": {f"seed{seed}_{arm}": curve
+                       for (seed, arm), curve in curves.items()}}, indent=2), encoding="utf-8")
 store.upload(summary, f"uncle/known_loss/{STUDY_ID}/{RUN_LABEL}_summary.json", overwrite=True)
 print(f"\nSummary written to uncle/known_loss/{STUDY_ID}/{RUN_LABEL}_summary.json")
 ''')
@@ -871,10 +1159,13 @@ print(f"\nSummary written to uncle/known_loss/{STUDY_ID}/{RUN_LABEL}_summary.jso
 md(r"""
 ## 8. What this leaves
 
-If table 2 passes on all three seeds, two things are settled. Our probe can
-detect a loss of plasticity that other people have already reported, so a null
-result from it elsewhere is a real null and not a broken instrument. And table
-3 says, for the first time, what the three indicators do when the loss is real.
+Table 4 is the one that matters. It asks whether an indicator reading, on its
+own, says which arm a model came from.
+
+| Table 4 result | What it means |
+| --- | --- |
+| No measure separates | A fall carries no information about plasticity, in a setting with no batch normalisation to argue about. The strongest result available, and it needs no hypernetwork. |
+| Some measure separates | That measure works here. The paper then rests on the reading-protocol result, which is unaffected either way. |
 
 Then Stage 2 of `ops-docs/EXPERIMENT_PLAN_loss-regime.md` can start: damage a
 hypernetwork and read the same measures on it.
@@ -885,6 +1176,8 @@ What this run does not settle.
 | --- | --- |
 | Does this transfer to the hypernetwork? | No. A plain network on MNIST shares no architecture and no data with the hypernetwork streams. A failure here is decisive; a pass is necessary but not sufficient. |
 | Is 200 tasks enough? | The gate answers it for this recipe only. Dohare et al. use hundreds to thousands of tasks, so a pass at 200 is at the small end and a failure is not evidence of no effect. |
+| Is `L2_INIT_STRENGTH` the right size? | Chosen, not swept. Too weak and the healthy arm is not healthy, which table 2 warns about. Too strong and the stream cannot learn, which table 5 shows. One value tested is not a statement about all of them. |
+| Is srank given room to move? | No. It reads about 247 against a ceiling of 256, which is the number of rows in the feature matrix. More pictures would give it room but would break comparability with the paper's 256 by 2,048 reading, so the ceiling stays and the write-up says srank is pinned. |
 | Is the fresh output layer the right choice? | The probe redraws the head every time, so it measures what the body can still support. Keeping the head would let an answer the stream already taught leak into the score. The cost is that the probe is slightly harder than the published permuted-MNIST protocol, which keeps it. |
 | Does the step size drive the result? | Untested. `STREAM_RATE` is the first dial to raise if the gate fails, which means a pass at one value is not a statement about all of them. |
 | Does the batch order after a resume matter? | The stream's generator is re-seeded from the reading point, so a resumed session does not reproduce the batch order of an uninterrupted one. The reading points themselves are saved, so the readings stay comparable, but two sessions will not match digit for digit. |
