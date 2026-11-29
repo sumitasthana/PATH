@@ -98,17 +98,17 @@ every time. It is the cheapest setting where a loss of plasticity is reported,
 and the whole run takes minutes rather than hours.
 
 The network is a small fully connected net: 784 inputs, two hidden layers of
-2,000 units, ten outputs. It has **no batch normalisation layer**. That is
+100 units, ten outputs. It has **no batch normalisation layer**. That is
 deliberate. The paper's main result is that the batch-normalisation statistics
 a reading is taken through decide the direction of travel. Here there are no
 such statistics, so nothing in this notebook can be blamed on that artifact.
 
-The features read for the rank measures are the 2,000 numbers entering the
-final layer, on 256 fixed images, which is a 256 by 2,000 matrix. The paper
-reads a 256 by 2,048 matrix. The shapes match on purpose, so the numbers are
-on the same scale. One consequence: srank can never exceed 256, and it reads
-about 247 in a healthy network, so it is nearly pinned against its own ceiling
-and has little room to move. The paper says the same about the matched route.
+The features read for the rank measures are the 100 numbers entering the
+final layer, on 256 fixed images, which is a 256 by 100 matrix. The ceiling for
+both rank measures is therefore 100, the narrower of the two sides. The earlier
+2,000-unit run matched the paper's 256 by 2,048 shape, which put srank at 247
+against a ceiling of 256 with almost no room to fall. Narrowing trades that
+shape match for a measurement that can actually move.
 
 ## What stays at the paper's values
 
@@ -123,7 +123,7 @@ Everything about the model and the data. That is the point: this is a
 different setting, chosen because somebody else already found a loss of
 plasticity in it.
 
-Two choices worth flagging.
+Three choices worth flagging.
 
 **The reference point is task 20, not task 0.** Task 0 is the untrained
 network. Comparing the end of a stream against an untrained network mixes two
@@ -142,8 +142,17 @@ were three runs of one experiment rather than three experiments. The two arms
 still share a seed's draws, so `plain` and `l2_init` stay paired and differ only
 in the regulariser.
 
-That change makes the numbers incomparable with the first run, so this one
-carries a new `RUN_LABEL` and the old results stay where they are.
+**The network has 100 hidden units, not 2,000.** The 2,000-unit run produced
+real damage. A third of the units went silent and effective rank fell by 47 in
+the plain arm, while the protected arm did not move at all. But the probe
+barely felt it, because 2,000 units with a third dead still leave 1,260
+working, which is more than this task needs. The spare capacity hid the damage
+from the probe. A 100-unit network has no spare capacity to hide behind, and it
+is the size at which the published work sees the effect most clearly. It also
+runs about twenty times faster, so the next change after this one is cheap.
+
+Each of these changes makes the numbers incomparable with the earlier runs, so
+this one carries a new `RUN_LABEL` and the old results stay where they are.
 """)
 
 md("## 1. Load the code")
@@ -253,11 +262,12 @@ code(r'''
 STUDY_ID = "known_loss_validation_v1"
 BUCKET = "uncle-experiments"
 
-# Names this exact protocol. The first run of this notebook used one arm and
-# one set of pixel shuffles shared by all three seeds. Both changed, so the new
-# numbers cannot share a file with the old ones and this gets a new label. The
-# earlier results stay under "permuted_mnist_mlp_200" and are not overwritten.
-RUN_LABEL = "permuted_mnist_mlp_200_paired"
+# Names this exact protocol. Every change to the recipe gets its own label, so
+# no two runs share a results file and nothing is overwritten. The earlier runs
+# stay under "permuted_mnist_mlp_200" (one arm, shuffles shared across seeds)
+# and "permuted_mnist_mlp_200_paired" (two arms, 2,000 hidden units). This one
+# narrows the network to 100 hidden units.
+RUN_LABEL = "permuted_mnist_mlp100_200_paired"
 
 RESUME_KEY = f"uncle/known_loss/{STUDY_ID}/{RUN_LABEL}.jsonl"
 SAVE_EVERY = 10
@@ -332,10 +342,17 @@ REPETITIONS = 5
 # --- the indicators --------------------------------------------------------
 
 # The same 256 pictures at every reading point, so a change in the reading can
-# only come from the network. 256 rows against 2,000 features matches the
-# paper's 256 by 2,048 matrix, so the numbers sit on the same scale.
+# only come from the network.
 INDICATOR_IMAGES = 256
-HIDDEN = 2000
+
+# Units in each hidden layer. The 2,000-unit run damaged the plain arm for real
+# (a third of the units went silent, effective rank fell by 47) while the probe
+# dropped only two points, because 2,000 units with a third dead still leave
+# 1,260 working and this task needs far fewer. The spare capacity hid the
+# damage from the probe, which is why the gate failed on two of three seeds.
+# 100 units leaves nothing spare, matches the size where Dohare et al. see the
+# effect most clearly, and runs about twenty times faster.
+HIDDEN = 100
 
 # Chance accuracy on ten digits.
 CHANCE = 0.10
@@ -351,6 +368,7 @@ SPLIT_SEED = 5702         # which images land in which split
 PROBE_SEED_BASE = 5703    # the fork's batch order and its fresh head
 
 print(f"{len(SEEDS)} seeds x {len(ARMS)} arms, {TASKS} tasks each, "
+      f"{HIDDEN} hidden units, "
       f"read at {len(POINTS)} points: {POINTS}")
 print(f"Gate compares point {POINTS[-1]} against point {REFERENCE_POINT}.")
 print(f"Arms: {[name for name, _ in ARMS]}")
@@ -531,7 +549,7 @@ trains nothing.
 
 code(r'''
 class MLP(nn.Module):
-    """784 inputs, two hidden layers of 2,000 units, ten outputs.
+    """784 inputs, two hidden layers of HIDDEN units, ten outputs.
 
     No batch normalisation anywhere, which is the point of choosing this
     network. The paper's main result is that the batch-normalisation statistics
@@ -983,7 +1001,7 @@ def drift_band(seed, arm):
 print("=" * WIDTH)
 print(f"KNOWN LOSS REGIME, {STUDY_ID}, {RUN_LABEL}".center(WIDTH))
 print(f"{len(results)} probe runs | permuted MNIST, {TASKS} tasks, "
-      f"{len(SEEDS)} seeds x {len(ARMS)} arms".center(WIDTH))
+      f"{HIDDEN} hidden, {len(SEEDS)} seeds x {len(ARMS)} arms".center(WIDTH))
 print("=" * WIDTH)
 
 rule("TABLE 1. Probe accuracy at each reading point. HIGHER IS BETTER.")
@@ -1175,9 +1193,10 @@ What this run does not settle.
 | Question | Where it stands |
 | --- | --- |
 | Does this transfer to the hypernetwork? | No. A plain network on MNIST shares no architecture and no data with the hypernetwork streams. A failure here is decisive; a pass is necessary but not sufficient. |
+| Is 100 hidden units too narrow? | Possibly. A network with no spare capacity can look damaged simply because it never had room. Table 5 is the check: if the stream's own accuracy is poor from task 1, the network is too small rather than damaged. |
 | Is 200 tasks enough? | The gate answers it for this recipe only. Dohare et al. use hundreds to thousands of tasks, so a pass at 200 is at the small end and a failure is not evidence of no effect. |
 | Is `L2_INIT_STRENGTH` the right size? | Chosen, not swept. Too weak and the healthy arm is not healthy, which table 2 warns about. Too strong and the stream cannot learn, which table 5 shows. One value tested is not a statement about all of them. |
-| Is srank given room to move? | No. It reads about 247 against a ceiling of 256, which is the number of rows in the feature matrix. More pictures would give it room but would break comparability with the paper's 256 by 2,048 reading, so the ceiling stays and the write-up says srank is pinned. |
+| Is srank given room to move? | Now yes. The ceiling is 100, the width of the hidden layer, instead of 256. In the 2,000-unit run srank sat at 247 against a ceiling of 256 and had almost nowhere to fall. The cost is that the feature matrix no longer matches the paper's 256 by 2,048 shape. |
 | Is the fresh output layer the right choice? | The probe redraws the head every time, so it measures what the body can still support. Keeping the head would let an answer the stream already taught leak into the score. The cost is that the probe is slightly harder than the published permuted-MNIST protocol, which keeps it. |
 | Does the step size drive the result? | Untested. `STREAM_RATE` is the first dial to raise if the gate fails, which means a pass at one value is not a statement about all of them. |
 | Does the batch order after a resume matter? | The stream's generator is re-seeded from the reading point, so a resumed session does not reproduce the batch order of an uninterrupted one. The reading points themselves are saved, so the readings stay comparable, but two sessions will not match digit for digit. |
