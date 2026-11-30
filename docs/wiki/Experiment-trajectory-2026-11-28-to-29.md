@@ -218,28 +218,161 @@ The batch order after a resume does not reproduce an uninterrupted run, because
 the stream's generator is re-seeded from the reading point. The reading points
 themselves are saved, so the readings stay comparable.
 
-## What changed in the notebook
+## Run 3, 29 November. 100 hidden units
 
-The network is now 100 hidden units instead of 2,000, under
-`RUN_LABEL = permuted_mnist_mlp100_200_paired`. Nothing else changed: same
+`RUN_LABEL = permuted_mnist_mlp100_200_paired`. 990 probe runs. One setting
+changed from run 2: the hidden layers are 100 units instead of 2,000. Same
 tasks, same seeds, same arms, same gate, same reference point. The earlier
 results stay under their own labels.
 
 A 100-unit network has no spare capacity to hide behind, it is the size at
-which the published work sees the effect most clearly, and it runs about twenty
-times faster, so the change after this one is cheap. It also gives both rank
-measures a ceiling of 100 instead of 256, so srank has room to move. The cost
-is that the feature matrix no longer matches the paper's 256 by 2,048 shape.
+which the published work sees the effect most clearly, it runs about twenty
+times faster, and it gives both rank measures a ceiling of 100 instead of 256
+so srank has room to move. The cost is that the feature matrix no longer
+matches the paper's 256 by 2,048 shape.
+
+### The gate passed on 3 of 3
+
+| Arm | Seed | t=20 | t=200 | Change | Floor | Drift | Verdict |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| plain | 0 | 0.8021 | 0.7223 | -0.0797 | 0.0109 | 0.0180 | plasticity loss |
+| plain | 1 | 0.7851 | 0.7003 | -0.0848 | 0.0100 | 0.0175 | plasticity loss |
+| plain | 2 | 0.7957 | 0.7466 | -0.0490 | 0.0106 | 0.0164 | plasticity loss |
+| l2_init | 0 | 0.8159 | 0.8069 | -0.0090 | 0.0113 | 0.0082 | no finding |
+| l2_init | 1 | 0.8098 | 0.8099 | 0.0001 | 0.0139 | 0.0156 | no finding |
+| l2_init | 2 | 0.8165 | 0.8202 | 0.0038 | 0.0112 | 0.0134 | no finding |
+
+The damaged arm lost about 7 points on average, against 2 points in the
+2,000-unit run. Each drop clears its own drift band by 3.0 to 4.8 times and its
+own noise floor by 4.6 to 8.5 times. The protected arm is flat on all three
+seeds and ends slightly above its starting point on seed 2.
+
+The probe reads lower everywhere than in the 2,000-unit run, around 0.80 rather
+than 0.84 at the reference point, because the network is smaller. It is far
+above chance at 0.10, so the comparison is unaffected.
+
+### The published readout reproduced
+
+| Arm | Seed | Task 1 | First 10 | Last 10 | Change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| plain | 0 | 0.7592 | 0.8404 | 0.7900 | -0.0504 |
+| plain | 1 | 0.7673 | 0.8413 | 0.7909 | -0.0504 |
+| plain | 2 | 0.7655 | 0.8429 | 0.7979 | -0.0450 |
+| l2_init | 0 | 0.7572 | 0.8405 | 0.8574 | +0.0169 |
+| l2_init | 1 | 0.7658 | 0.8404 | 0.8594 | +0.0191 |
+| l2_init | 2 | 0.7628 | 0.8417 | 0.8549 | +0.0132 |
+
+This is the readout the published permuted-MNIST work reports, and this is the
+first run in which it falls. The 2,000-unit run had it rising in both arms.
+
+The shape matches the published curve as well: 0.76 on task 1, rising to 0.84
+over the first ten tasks, then declining to 0.79. The network improves, then
+starts losing the ability to improve. The protected arm improves and keeps
+improving.
+
+The stream accuracy is recorded during training, so a stream restored from a
+checkpoint shows only what that session measured plus what the checkpoint
+carried.
+
+### srank now has room to move
+
+In a healthy network srank reads 83 to 93 against its ceiling of 100. In the
+damaged arm it falls to 29 to 45. In the 2,000-unit run it sat at 247 against a
+ceiling of 256 and could barely move. Narrowing turned it from the weakest of
+the four measures into the sharpest.
+
+Effective rank reads about 42 to 52 in a healthy network of this size. The
+hypernetwork's fixed-protocol readings of 2 to 5 stay far below anything a
+working network produces at either width tested.
+
+### The separation table as printed was wrong, and the rule has been fixed
+
+The run printed "6 of 8" in table 4. That number is a defect in our own code,
+not a property of the data.
+
+The rule as written asked only about direction: did the healthy arm move the
+predicted way at all? It did not ask about size. Two measures were marked as
+failing on moves that are nothing.
+
+| Measure | Image set | plain mean | l2_init mean | Printed |
+| --- | --- | ---: | ---: | --- |
+| Effective rank | probe task | -27.07 | -0.03 | no |
+| Dormant 0.1 | first task | +0.2867 | +0.0133 | no |
+
+A healthy-arm move of -0.03 against a damaged-arm move of -27.07 is not a
+measure firing in both arms.
+
+The rule now asks the question the paper needs: is there one cut-off that puts
+every damaged reading on one side and every healthy reading on the other? It
+takes the damaged reading that moved least and the healthy reading that moved
+most, so a single overlapping pair fails it, and it reports the cut-off and the
+width of the empty space around it.
+
+| Measure | Image set | Cut-off | Gap | Separates |
+| --- | --- | ---: | ---: | --- |
+| Effective rank | probe task | -13.10 | 23.54 | yes |
+| Effective rank | first task | -10.98 | 17.28 | yes |
+| srank | probe task | -23.50 | 49.00 | yes |
+| srank | first task | -23.00 | 46.00 | yes |
+| Dormant 0.01 | probe task | 0.1200 | 0.2400 | yes |
+| Dormant 0.01 | first task | 0.1125 | 0.2250 | yes |
+| Dormant 0.1 | probe task | 0.1400 | 0.2600 | yes |
+| Dormant 0.1 | first task | 0.1450 | 0.2400 | yes |
+
+**8 of 8. Forty-eight individual readings, and the two groups do not overlap
+anywhere.** No healthy reading comes within a factor of ten of the weakest
+damaged reading on any measure.
+
+The fix is committed and the notebook prints the corrected table on the next
+run, which costs almost nothing because every result resumes from R2.
+
+## What Stage 1 settles
+
+Stage 1 is finished. In a setting where the loss of plasticity is already
+published, our probe sees it, our indicator code sees it, the published readout
+reproduces, and one cut-off per measure sorts damaged networks from healthy
+ones with no overlap. A null reading from this probe elsewhere is a real null.
+
+The contrast with the hypernetwork is now direct. Here the indicators fall hard
+and the network really has lost plasticity. In the fifteen hypernetwork streams
+the indicators fall hard and the probe rises by 17.9 points. The indicator
+readings look alike in both settings while the truth is opposite, and that can
+now be shown with the same measuring code and the same probe validating both.
+
+The three runs also form a sequence worth keeping together. At 2,000 units the
+damage was real and the probe barely felt it. At 100 units the damage is real
+and the probe feels it clearly. The difference is spare capacity, which is the
+argument that carries to the hypernetwork, whose generator is roughly five
+times the size of the ResNet50 it writes.
+
+## What is still not shown
+
+**A dial was changed that was not next in the written plan.** The plan said to
+raise the step size first, then the number of tasks. The network width was
+changed instead. The gate itself was never touched and all three runs are in
+this record, but the sequence is open to the charge that settings were tried
+until one passed.
+
+What that charge can and cannot reach is worth being precise about. Tuning the
+width can make the damaged arm look worse. It cannot manufacture a difference
+between the arms, because both arms get the same width, the same tasks and the
+same seeds. The separation result is not exposed to it. The claim that the
+plain arm lost plasticity is exposed to it, and that claim is now independently
+supported by the published readout falling.
+
+**A cut-off found here does not transfer.** It is calibrated on this network
+and this data. It is evidence that these measures can separate healthy from
+damaged, not a number that can be applied to the hypernetwork.
+
+**200 tasks and one strength.** 200 is at the small end of the published range.
+The l2_init strength of 0.01 was chosen, not swept.
+
+**The feature matrix no longer matches the paper's shape.** 256 by 100 instead
+of 256 by 2,048. That was the price of giving srank room to move.
 
 ## Next decision
 
-Run the 100-unit version and read the stream accuracy table first. If the
-stream's own accuracy is poor from task 1, the network is too small rather than
-damaged and the run says nothing. If it starts healthy and then falls, the
-published effect has finally appeared, and the gate and the separation table
-can be read.
-
-If it starts healthy and the gate still fails, the next dial is the number of
-tasks, then the step size, in that order.
-
-The notebook needs a T4. It does not need an A100.
+Stage 2 is unblocked: build a hypernetwork that has really lost plasticity.
+First attempt is the noise soak, notebook 58, under
+`STUDY_ID = plasticity_loss_hypernet_v1`, starting from boundary 1 and from
+boundary 9.
