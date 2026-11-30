@@ -947,7 +947,12 @@ probe set is the task the network has never seen. The first-task set is one it
 learned. If the probe set collapses while the first-task set holds, these
 measures are reporting unfamiliar input rather than network health.
 
-**Table 4** is the separation test: can an indicator tell the two arms apart?
+**Table 4** is the separation test: is there one cut-off number that puts every
+damaged reading on one side and every healthy reading on the other? That is the
+question the paper needs. Agreement inside one arm is not, because a measure
+that always falls agrees with everything and separates nothing. The test uses
+the damaged reading that moved least and the healthy reading that moved most,
+so one overlapping pair is enough to fail it.
 
 **Table 5** is the stream's own accuracy on each task while learning it, which
 is the readout the published permuted-MNIST work reports.
@@ -1110,8 +1115,9 @@ print("rank down, dormant units up. probe_task is the unseen task; first_task is
 print("network learned. If probe_task collapses while first_task holds, these measures are")
 print("reading unfamiliar input rather than the health of the network.")
 
-rule("TABLE 4. Can an indicator tell the two arms apart?")
-print(f"{'measure':>16}{'set':>12}{'plain, mean change':>22}{'l2_init, mean change':>22}  separates")
+rule("TABLE 4. Is there a cut-off that tells the two arms apart?")
+print(f"{'measure':>16}{'set':>10}{'plain mean':>12}{'healthy mean':>14}"
+      f"{'cut-off':>10}{'gap':>10}  separates")
 print("-" * WIDTH)
 separation = []
 for measure, expected in MEASURES:
@@ -1125,23 +1131,51 @@ for measure, expected in MEASURES:
                 late = indicator_at(seed, arm, LAST, key)
                 if early is not None and late is not None:
                     values.append(late - early)
-            moved[arm] = statistics.mean(values) if values else None
-        if moved.get("plain") is None or moved.get("l2_init") is None:
+            moved[arm] = values
+        if not moved.get("plain") or not moved.get("l2_init"):
             continue
-        # A measure separates the arms only if it moves the way a loss predicts
-        # in the arm that lost plasticity, and does not in the arm that did not.
-        fired = {arm: (moved[arm] < 0 if expected == "down" else moved[arm] > 0)
-                 for arm in ARM_NAMES}
-        separates = fired["plain"] and not fired["l2_init"]
+        damaged, healthy = moved["plain"], moved["l2_init"]
+
+        # The question the paper needs is not "did the healthy arm move at all".
+        # Everything moves a little. It is whether ONE number, chosen without
+        # ever looking at the probe, puts every damaged reading on one side and
+        # every healthy reading on the other. So we take the damaged reading
+        # that moved LEAST and the healthy reading that moved MOST, and ask
+        # whether they are still on opposite sides. If they are, any cut-off
+        # between them works and we report the midpoint and the gap.
+        #
+        # The earlier version of this test only compared the sign of each arm's
+        # mean. That marked a measure as failing when the healthy arm drifted by
+        # a thousandth of what the damaged arm did, which is not a real failure.
+        if expected == "down":
+            weakest_damaged, strongest_healthy = max(damaged), min(healthy)
+            separates = weakest_damaged < strongest_healthy
+            gap = strongest_healthy - weakest_damaged
+        else:
+            weakest_damaged, strongest_healthy = min(damaged), max(healthy)
+            separates = weakest_damaged > strongest_healthy
+            gap = weakest_damaged - strongest_healthy
+        cut = (weakest_damaged + strongest_healthy) / 2
+
         separation.append({"measure": measure, "image_set": image_set,
-                           "plain": moved["plain"], "l2_init": moved["l2_init"],
+                           "plain": statistics.mean(damaged),
+                           "l2_init": statistics.mean(healthy),
+                           "plain_readings": damaged, "l2_init_readings": healthy,
+                           "cutoff": cut, "gap": gap,
                            "separates": bool(separates)})
-        print(f"{measure:>16}{image_set:>12}{moved['plain']:>22.4f}"
-              f"{moved['l2_init']:>22.4f}  {'YES' if separates else 'no'}")
+        print(f"{measure:>16}{image_set:>10}{statistics.mean(damaged):>12.4f}"
+              f"{statistics.mean(healthy):>14.4f}{cut:>10.4f}{gap:>10.4f}"
+              f"  {'YES' if separates else 'no'}")
 print("-" * WIDTH)
-print("YES means the measure fired in the arm that lost plasticity and stayed quiet in the")
-print("arm that did not. A measure that fires in both arms carries no information about")
-print("which arm a model came from, however well it agrees with the probe inside one of them.")
+clean = sum(1 for row in separation if row["separates"])
+print(f"{clean} of {len(separation)} measures separate the arms with no overlap.")
+print("YES means one cut-off puts every damaged reading on one side and every healthy")
+print("reading on the other, with nothing in between. cut-off is the midpoint of that")
+print("empty space and gap is how wide it is: a wide gap means the cut-off is not")
+print("delicate. This is the question the paper needs. Agreement inside one arm is not,")
+print("because a measure that always moves agrees with everything and separates nothing.")
+print("The cut-off is calibrated on THIS network and THIS data. It is evidence that these")
+print("measures can separate, not a number that transfers to another setting.")
 
 rule("TABLE 5. The stream's own accuracy while learning each task")
 print(f"{'arm':>9}{'seed':>6}{'task 1':>10}{'first 10':>10}{'last 10':>10}{'change':>10}")
