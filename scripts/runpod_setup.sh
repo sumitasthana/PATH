@@ -38,13 +38,41 @@ fi
 pip install --quiet boto3 tqdm matplotlib
 
 cd "$REPO"
+# Two things decide whether a probe notebook finishes or dies hours in: the
+# GPU has to hold two copies of the generator at once, because the probe forks
+# the model before training it, and /workspace has to hold the images plus the
+# downloaded checkpoints. Both are cheap to check now and expensive to find out
+# later.
 python - <<'PY'
-import torch
+import shutil, torch
 print("PyTorch:", torch.__version__, "| CUDA build:", torch.version.cuda)
-print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none")
+if not torch.cuda.is_available():
+    raise SystemExit("No GPU on this pod. The probe notebooks need one.")
+memory = torch.cuda.get_device_properties(0).total_memory / 1e9
+print(f"GPU: {torch.cuda.get_device_name(0)} | {memory:.0f} GB")
+if memory < 40:
+    print("WARNING: under 40 GB. The probe forks the whole model, so two "
+          "copies plus Adam's state have to fit. Pick a 48 GB card or larger.")
+free = shutil.disk_usage("/workspace").free / 1e9
+print(f"/workspace free: {free:.0f} GB")
+if free < 25:
+    print("WARNING: under 25 GB free. Tiny ImageNet is about 1 GB and every "
+          "checkpoint this study reads or writes is about 0.5 GB.")
 PY
 
-# The image data downloads itself on first use (build_tasks(download=True)),
-# into data/tiny-imagenet-200 inside the checkout. Keeping the checkout on
-# /workspace means the next pod does not download it again.
-echo "Ready. Start Jupyter from $REPO."
+# The image data downloads itself on first use (build_tasks(download=True)).
+# The newer notebooks put it in $DATA_DISK/data/tiny-imagenet-200, which is
+# /workspace/data by default, and the older ones put it inside the checkout.
+# Both sit on the volume, so the next pod does not download it again.
+cat <<EOF
+Ready.
+
+  cd $REPO && jupyter lab --allow-root --ip 0.0.0.0 --no-browser
+
+A long notebook is safer run headless, inside tmux, because closing the browser
+tab then costs nothing and the output is kept in a file:
+
+  tmux new -s run
+  cd $REPO && jupyter nbconvert --to notebook --execute --inplace \\
+      --ExecutePreprocessor.timeout=-1 notebooks/58_noise_soak.ipynb
+EOF
