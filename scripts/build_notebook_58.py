@@ -196,6 +196,27 @@ print("PyTorch:", torch.__version__, "| device:", GPU_NAME)
 if DEVICE == "cpu":
     print("No GPU. This notebook trains a generator and forks it sixty times; it needs one.")
 
+# A rented pod is shown every core on the host machine while it rents a
+# fraction of them. PyTorch sizes its thread pool from what it can see, so on a
+# 128-core host that rents 13 cores it starts 128 threads and spends most of
+# its time switching between them rather than working. Measured on an L40S
+# pod: 56 images a second decoded with the default, 2,057 with the pool capped
+# at the real number. The limit is read from the cgroup, which is the only
+# place the true figure is written.
+def allowed_cores():
+    """How many cores this machine may actually use, not how many it can see."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            return max(1, int(int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return os.cpu_count() or 1
+
+CORES = allowed_cores()
+torch.set_num_threads(CORES)
+print(f"CPU: using {CORES} threads of {os.cpu_count()} visible cores")
+
 # The same settings the other probe notebooks use. Left off, these let the
 # library pick a different matrix algorithm from one call to the next, which
 # would add spread the noise floor cannot see.
