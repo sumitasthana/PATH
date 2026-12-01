@@ -22,13 +22,6 @@ set -euo pipefail
 # Data files on /workspace are fine. It is only git that cannot work there.
 REPO=${REPO:-/root/PATH}
 
-for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
-  if [ -z "${!name:-}" ]; then
-    echo "Missing $name. Set the three R2 variables in the pod template." >&2
-    exit 1
-  fi
-done
-
 if [ -d "$REPO/.git" ]; then
   git -C "$REPO" pull --ff-only
 else
@@ -40,6 +33,27 @@ fi
 if [ -d /workspace ] && [ ! -e /workspace/PATH ]; then
   ln -s "$REPO" /workspace/PATH
 fi
+
+# A pod's own disk is wiped when it stops, so the keys have to be typed again
+# every time. On a network volume they do not: a .env left on /workspace is
+# still there for the next pod. This copies it in if it is there.
+if [ -f /workspace/.env ] && [ ! -f "$REPO/.env" ]; then
+  cp /workspace/.env "$REPO/.env"
+fi
+
+# The notebooks read the environment first and the checkout's .env second, so
+# either way of supplying the keys works for them. This script has to read the
+# file itself, or it would stop a session that was actually set up correctly.
+if [ -f "$REPO/.env" ]; then
+  set -a; . "$REPO/.env"; set +a
+fi
+
+for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+  if [ -z "${!name:-}" ]; then
+    echo "Missing $name. Put the three R2 lines in $REPO/.env." >&2
+    exit 1
+  fi
+done
 
 # torch and torchvision come with the RunPod PyTorch image. boto3 is what
 # talks to R2; the notebooks refuse to install it themselves outside Colab.
