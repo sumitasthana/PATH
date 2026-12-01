@@ -16,7 +16,11 @@
 # relative to where they are opened.
 set -euo pipefail
 
-REPO=${REPO:-/workspace/PATH}
+# The checkout goes on the machine's own disk, not on /workspace. Cloning needs
+# a filesystem where git can set file permissions, and /workspace is a mount
+# where it cannot: a clone there dies with "chmod on .git/config.lock failed".
+# Data files on /workspace are fine. It is only git that cannot work there.
+REPO=${REPO:-/root/PATH}
 
 for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   if [ -z "${!name:-}" ]; then
@@ -25,12 +29,16 @@ for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   fi
 done
 
-# /workspace is the only directory a RunPod network volume keeps between
-# pods. Anything written elsewhere disappears when the pod stops.
 if [ -d "$REPO/.git" ]; then
   git -C "$REPO" pull --ff-only
 else
   git clone https://github.com/sumitasthana/PATH.git "$REPO"
+fi
+
+# JupyterLab in the RunPod images shows /workspace, so the checkout needs to be
+# reachable from there. A link costs nothing and keeps git off the mount.
+if [ -d /workspace ] && [ ! -e /workspace/PATH ]; then
+  ln -s "$REPO" /workspace/PATH
 fi
 
 # torch and torchvision come with the RunPod PyTorch image. boto3 is what
@@ -65,7 +73,9 @@ PY
 # /workspace/data by default, and the older ones put it inside the checkout.
 # Both sit on the volume, so the next pod does not download it again.
 cat <<EOF
-Ready.
+Ready. The checkout is at $REPO, reachable from JupyterLab as /workspace/PATH.
+
+If the image does not already run JupyterLab:
 
   cd $REPO && jupyter lab --allow-root --ip 0.0.0.0 --no-browser
 
