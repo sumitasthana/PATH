@@ -31,6 +31,15 @@ if [ -f "$REPO/.env" ]; then
   set -a; . "$REPO/.env"; set +a
 fi
 
+# The images must not sit on /workspace, which is network storage and reads at
+# about 15 images a second. The setup script makes the same choice, but it runs
+# as a child and cannot export anything back here, so the choice is made before
+# calling it and passed down.
+SHM_GB=$(df -BG --output=avail /dev/shm 2>/dev/null | tail -1 | tr -dc '0-9')
+if [ -n "${SHM_GB:-}" ] && [ "$SHM_GB" -ge 20 ]; then
+  export DATA_DISK=${DATA_DISK:-/dev/shm}
+fi
+
 NAME=$(basename "$NOTEBOOK" .ipynb)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OUT_DIR=/root/runs
