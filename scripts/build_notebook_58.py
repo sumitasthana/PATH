@@ -115,7 +115,7 @@ md("## 1. Load the code")
 
 code(r'''
 from pathlib import Path
-import sys, os, json, time, subprocess, importlib.util
+import sys, os, json, time, shutil, subprocess, importlib.util
 
 IN_COLAB = "google.colab" in sys.modules
 
@@ -158,12 +158,30 @@ if REPO is None:
     if not (REPO / MARKER).exists():
         raise FileNotFoundError(f"{REPO} has no {MARKER}.")
 
-# Where Tiny ImageNet and the downloaded models go, a few GB together. A rented
-# pod's volume survives the pod stopping, so a session started again does not
-# download them twice. Where there is no volume this falls back to the checkout.
-DATA_DISK = Path(os.environ.get("DATA_DISK", "/workspace"))
-if not DATA_DISK.is_dir():
-    DATA_DISK = REPO
+# Where Tiny ImageNet and the downloaded models go, a few GB together.
+#
+# This is picked rather than configured, because getting it wrong is slow in a
+# way that is hard to see. The probe reads 16,000 images per run, one file at a
+# time, so the speed of this directory is the speed of the whole notebook. On a
+# rented pod /workspace is network storage: measured at 15 images a second on a
+# cold read, 66 milliseconds just to open one small file, which turned a one
+# hour run into a ten hour one. /dev/shm is memory, and the images are only
+# about 400 MB, so memory is where they belong when there is room.
+#
+# Order: whatever DATA_DISK says, if anything; then memory if there is 20 GB of
+# it; then the checkout. Colab has a small /dev/shm and no /workspace, so it
+# lands on the checkout, which is what it used before.
+def data_home():
+    """The fastest directory with room for the images and the checkpoints."""
+    asked = os.environ.get("DATA_DISK")
+    if asked and Path(asked).is_dir():
+        return Path(asked)
+    shared_memory = Path("/dev/shm")
+    if shared_memory.is_dir() and shutil.disk_usage(shared_memory).free > 20e9:
+        return shared_memory
+    return REPO
+
+DATA_DISK = data_home()
 
 for package in ("boto3", "tqdm"):
     if importlib.util.find_spec(package) is None:
