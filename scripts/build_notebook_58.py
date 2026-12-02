@@ -222,16 +222,39 @@ if DEVICE == "cpu":
 # at the real number. The limit is read from the cgroup, which is the only
 # place the true figure is written.
 def allowed_cores():
-    """How many cores this machine may actually use, not how many it can see."""
+    """How many cores this machine may actually use, not how many it can see.
+
+    Three places to look, because different hosts write the limit in different
+    files and a missing file is silent. The first is the current cgroup layout,
+    the second is the older one, and the third is the set of cores this process
+    is pinned to. If all three come back empty the honest answer is that we do
+    not know, which is what the cap below is for.
+    """
     try:
         quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
         if quota != "max":
-            return max(1, int(int(quota) // int(period)))
+            return max(1, int(quota) // int(period))
     except (OSError, ValueError):
         pass
-    return os.cpu_count() or 1
+    try:
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+        if quota > 0:
+            return max(1, quota // period)
+    except (OSError, ValueError):
+        pass
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
 
-CORES = allowed_cores()
+# A bigger pool than this never helps this notebook and starts to hurt. The CPU
+# work here is decoding one small image at a time, not one large parallel
+# matrix operation, so extra threads add switching and nothing else. On the pod
+# that reported 128 cores for 13 rented, the default pool decoded 56 images a
+# second against 2,057 with the pool capped. Set THREADS in the environment to
+# override on a machine that really does have the cores.
+CORES = int(os.environ.get("THREADS") or 0) or min(allowed_cores(), 16)
 torch.set_num_threads(CORES)
 print(f"CPU: using {CORES} threads of {os.cpu_count()} visible cores")
 
