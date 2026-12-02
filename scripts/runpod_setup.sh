@@ -48,12 +48,54 @@ if [ -f "$REPO/.env" ]; then
   set -a; . "$REPO/.env"; set +a
 fi
 
+# A pod's environment variables reach the container's first process but not a
+# shell you open afterwards, so a terminal looks empty even when the pod was
+# given the keys. Process 1 still holds them, so read them from there. The
+# file, where it exists, was typed by hand and wins over whatever the pod
+# template supplied.
+if [ -r /proc/1/environ ]; then
+  while IFS= read -r line; do
+    name=${line%%=*}
+    [ -z "${!name:-}" ] && export "$line"
+  done < <(tr '\0' '\n' < /proc/1/environ | grep -E '^(R2_|RUNPOD_API_KEY=)')
+fi
+
 for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   if [ -z "${!name:-}" ]; then
-    echo "Missing $name. Put the three R2 lines in $REPO/.env." >&2
+    echo "Missing $name. Put the three R2 lines in $REPO/.env, or set them" \
+         "as environment variables on the pod." >&2
     exit 1
   fi
 done
+
+# A value that arrived with a stray space or newline fails as a 403 hours
+# later, which is a miserable way to find out. Lengths are safe to print.
+for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
+  value=${!name}
+  trimmed=$(printf '%s' "$value" | tr -d ' \t\r\n')
+  if [ "$value" != "$trimmed" ]; then
+    echo "WARNING: $name has spaces or newlines around it. Trimming." >&2
+    export "$name=$trimmed"
+  fi
+  case "$name" in
+    R2_ENDPOINT) echo "$name: ${#trimmed} characters";;
+    *) echo "$name: ${#trimmed} characters, starts ${trimmed:0:4}";;
+  esac
+done
+
+# Write what we resolved into the checkout, so the notebooks find it however
+# they are started. Exports made here die with this script: it is a child
+# process and cannot change the shell that called it, let alone JupyterLab.
+if [ ! -f "$REPO/.env" ]; then
+  umask 077
+  {
+    echo "R2_ENDPOINT=$R2_ENDPOINT"
+    echo "R2_ACCESS_KEY_ID=$R2_ACCESS_KEY_ID"
+    echo "R2_SECRET_ACCESS_KEY=$R2_SECRET_ACCESS_KEY"
+    [ -n "${RUNPOD_API_KEY:-}" ] && echo "RUNPOD_API_KEY=$RUNPOD_API_KEY"
+  } > "$REPO/.env"
+  echo "Wrote $REPO/.env from the pod's environment."
+fi
 
 # torch and torchvision come with the RunPod PyTorch image. boto3 is what
 # talks to R2; the notebooks refuse to install it themselves outside Colab.
