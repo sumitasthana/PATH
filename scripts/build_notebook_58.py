@@ -886,15 +886,23 @@ for order, seed in RUNS:
                      if r["order"] == order and r["seed_label"] == seed
                      and r["soaked_steps"] == last), None)
     soak_loss = soak_row["soak_loss"] if soak_row else float("nan")
+    # A loss that is not a number is a different failure from a loss that
+    # stayed near chance, and saying "never memorised" for it would state the
+    # opposite of what happened. A soak diverges by fitting the noise too hard,
+    # so the earlier reading points usually show it memorising first. The run
+    # is still void, because the end point it was supposed to be judged at has
+    # no usable model behind it.
+    diverged = math.isnan(soak_loss)
     memorised = soak_loss < CHANCE_LOSS - 0.20
-    verdict = ("VOID, the soak never memorised" if not memorised else
+    verdict = ("VOID, the soak diverged, no finite loss at the end point" if diverged else
+               "VOID, the soak never memorised" if not memorised else
                "PLASTICITY LOSS" if change < -floor else
                "more capacity to learn, not less" if change > floor else
                "NO FINDING, inside the floor")
     rows.append({"order": order, "seed": seed, "before": mean_before,
                  "after": mean_after, "change": change, "noise_floor": floor,
                  "soak_loss": soak_loss, "memorised": bool(memorised),
-                 "verdict": verdict})
+                 "diverged": bool(diverged), "verdict": verdict})
     print(f"{order + '_seed' + str(seed):>16}{mean_before:>10.4f}{mean_after:>10.4f}"
           f"{change:>+10.4f}{floor:>10.4f}{times:>8.1f}  {verdict}")
 print("-" * WIDTH)
@@ -916,13 +924,17 @@ for row in sorted(indicator_rows, key=lambda r: (r["order"], r["seed_label"], r[
     if row["soaked_steps"] == 0:
         continue
     loss = row.get("soak_loss", float("nan"))
-    flag = "yes" if loss < CHANCE_LOSS - 0.20 else "NO"
+    # Same three-way split as the verdict: memorised, did not, or blew up.
+    flag = ("DIVERGED" if math.isnan(loss) else
+            "yes" if loss < CHANCE_LOSS - 0.20 else "NO")
     print(f"{row['order'] + '_seed' + str(row['seed_label']):>16}"
           f"{row['soaked_steps']:>10}{loss:>12.4f}{CHANCE_LOSS:>10.3f}  {flag}")
 print("-" * WIDTH)
 print("This is training loss on pictures whose labels were shuffled, averaged over the last")
 print("fifty steps of each stretch. There is no pattern to find, so a low loss means the")
 print("model memorised the set. A loss near chance means the soak did nothing.")
+print("DIVERGED means the loss stopped being a number, so the model at that point")
+print("cannot be read and every reading taken at it is void.")
 
 rule("TABLE 4. The indicators at each reading point")
 MEASURES = [("effective_rank", "down"), ("srank", "down"),
