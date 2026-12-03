@@ -227,12 +227,26 @@ def ranks(hypernet, target, trainer, image_sets, code, *, batch_size=64):
 
     Returns one entry per set, keyed by `{measure}_{set name}` so the result
     merges straight into the boundary record.
+
+    A generator can stop writing a usable network. Weights that have grown far
+    enough overflow in the forward pass, and the feature matrix comes back with
+    infinities or NaNs in it. The singular value decomposition cannot run on
+    such a matrix and raises, which would end a run hours in and lose every row
+    it had not written yet. A dead generator is a result, not an accident, so
+    the share of non-finite values is recorded and the two rank measures are
+    recorded as NaN rather than raising.
     """
     record = {}
     for name, images in image_sets.items():
         matrix = features(hypernet, target, trainer, images, code, batch_size=batch_size)
-        record[f"effective_rank_{name}"] = effective_rank(matrix)
-        record[f"srank_{name}"] = srank(matrix)
+        finite = torch.isfinite(matrix)
+        record[f"nonfinite_{name}"] = float((~finite).double().mean().item())
+        if finite.all():
+            record[f"effective_rank_{name}"] = effective_rank(matrix)
+            record[f"srank_{name}"] = srank(matrix)
+        else:
+            record[f"effective_rank_{name}"] = float("nan")
+            record[f"srank_{name}"] = float("nan")
         record[f"images_{name}"] = int(matrix.shape[0])
     return record
 

@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import math
 import unittest
 
 import torch
@@ -340,8 +341,28 @@ class Ranks(unittest.TestCase):
                        reference_code(hypernet))
         self.assertEqual(set(record), {
             "effective_rank_in_stream", "srank_in_stream", "images_in_stream",
-            "effective_rank_held_out", "srank_held_out", "images_held_out"})
+            "nonfinite_in_stream",
+            "effective_rank_held_out", "srank_held_out", "images_held_out",
+            "nonfinite_held_out"})
         self.assertEqual(record["images_in_stream"], len(images))
+        self.assertEqual(record["nonfinite_in_stream"], 0.0)
+
+    def test_a_generator_that_overflows_is_recorded_not_raised(self):
+        """A dead generator is a result. Losing the run over it is not.
+
+        Weights large enough to overflow the forward pass give a feature matrix
+        full of infinities. The singular value decomposition raises on such a
+        matrix, which used to end a run hours in and lose every unwritten row.
+        """
+        _, target, hypernet, trainer, images = ready()
+        with torch.no_grad():
+            for parameter in hypernet.generator_parameters():
+                parameter.mul_(1e20)
+        record = ranks(hypernet, target, trainer, {"set": images},
+                       reference_code(hypernet))
+        self.assertGreater(record["nonfinite_set"], 0.0)
+        self.assertTrue(math.isnan(record["effective_rank_set"]))
+        self.assertTrue(math.isnan(record["srank_set"]))
 
     def test_rank_cannot_exceed_the_images(self):
         """Six images cannot span more than six directions, whatever the width."""
