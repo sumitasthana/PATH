@@ -28,8 +28,8 @@ statistics from the model's own generated weights, on 2,048 training pictures.
 | srank | matched | 248 | 249 | 249 | +1 | at ceiling |
 | dormant 0.01 | fixed | 0.2589 | 0.2470 | 0.4419 | +0.1830 | +70.7% |
 | dormant 0.01 | matched | 0.1114 | 0.1178 | 0.1178 | +0.0064 | +5.7% |
-| dormant 0.1 | fixed | 0.4127 | 0.4095 | 0.5613 | +0.1486 | +36.0% |
-| dormant 0.1 | matched | 0.1953 | 0.2186 | 0.2212 | +0.0259 | +13.3% |
+| dormant 0.1 | fixed | 0.4127 | 0.4095 | 0.5613 | +0.1485 | +36.0% |
+| dormant 0.1 | matched | 0.1953 | 0.2186 | 0.2212 | +0.0259 | +13.2% |
 
 The `probe` picture set agrees with `in_stream` on every row, as it has
 throughout the study.
