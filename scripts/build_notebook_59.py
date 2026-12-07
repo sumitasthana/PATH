@@ -638,7 +638,7 @@ comparison below means nothing.
 """)
 
 code(r'''
-WIDTH = 100
+WIDTH = 108
 def rule(title=None):
     print("=" * WIDTH if title else "-" * WIDTH)
     if title:
@@ -684,11 +684,23 @@ MEASURES = [("effective_rank", "effective rank", "fall"),
 ROUTES = [("start", "fixed"), ("own", "matched")]
 LAST = READ_POINTS[-1]
 
+def ceiling_bound(field, numbers):
+    """True when a measure is pinned against the largest value it can take.
+
+    srank counts singular values, and a matrix of 256 pictures has at most 256
+    of them, so an srank near 256 is not a reading about the model: it is the
+    measure running out of room. Notebook 52 found exactly this on the matched
+    route, 248.2 of 256, and called it untested. Printing "agrees" or
+    "DISAGREES" for a number that cannot move is worse than printing nothing.
+    """
+    return field == "srank" and min(numbers) >= 0.95 * IMAGES_PER_SET
+
+
 rule(f"THE COMPARISON. {READ_ORDER} seed {READ_SEED}, soak steps {READ_POINTS}")
 header = f"{'measure':>16}{'route':>10}{'set':>12}"
 for point in READ_POINTS:
     header += f"{point:>12}"
-print(header + f"{'change':>12}  says")
+print(header + f"{'change':>12}{'of start':>9}  says")
 print("-" * WIDTH)
 for field, label, predicted in MEASURES:
     for route, route_label in ROUTES:
@@ -698,18 +710,31 @@ for field, label, predicted in MEASURES:
                 continue
             numbers = [v[field] for v in values]
             change = numbers[-1] - numbers[0]
+            # The same absolute change means very different things on two
+            # routes whose scales differ by a factor of twenty-seven, so the
+            # size relative to where the measure started is printed beside it.
+            # Without this column a fall of 1.51 from 5.02 and a fall of 1.52
+            # from 136.62 look like the same result.
+            share = change / numbers[0] if numbers[0] else float("nan")
             # "agrees" means the measure moved the way a loss of plasticity
-            # predicts: ranks down, dormant fractions up.
+            # predicts: ranks down, dormant fractions up. It says nothing about
+            # whether the move is large enough to believe.
             moved = (change < 0) if predicted == "fall" else (change > 0)
-            says = "agrees" if moved else "DISAGREES"
+            if ceiling_bound(field, numbers):
+                says = "at ceiling"
+            else:
+                says = "agrees" if moved else "DISAGREES"
             line = f"{label:>16}{route_label:>10}{set_name:>12}"
             for value in numbers:
                 line += f"{value:>12.4f}"
-            print(line + f"{change:>+12.4f}  {says}")
+            print(line + f"{change:>+12.4f}{share:>+9.1%}  {says}")
     print("-" * WIDTH)
 print("A loss of plasticity predicts the rank measures FALL and the dormant fractions RISE.")
 print("The probe fell 43.04 to 36.20 over these same steps, so 'agrees' means the measure")
-print("moved the way the probe did. 'fixed' is the route the whole paper uses.")
+print("moved the way the probe did. It does NOT mean the move is big enough to believe:")
+print("read the 'of start' column and the middle point for that. 'fixed' is the route the")
+print("whole paper uses. 'at ceiling' means the measure is pinned against the largest")
+print(f"value it can take, which for srank is {IMAGES_PER_SET}, the number of pictures.")
 ''')
 
 md("## 11. The verdict")
@@ -724,28 +749,51 @@ first_matched = find(0, "own", "in_stream")
 if None in (fixed, matched, first_fixed, first_matched):
     print("Not every reading point is finished. Run the cell above again.")
 else:
-    fixed_change = fixed["effective_rank"] - first_fixed["effective_rank"]
-    matched_change = matched["effective_rank"] - first_matched["effective_rank"]
-    print(f"Effective rank over {LAST} soak steps, in_stream pictures:")
-    print(f"  fixed route   {first_fixed['effective_rank']:8.4f} -> "
-          f"{fixed['effective_rank']:8.4f}   {fixed_change:+.4f}")
-    print(f"  matched route {first_matched['effective_rank']:8.4f} -> "
-          f"{matched['effective_rank']:8.4f}   {matched_change:+.4f}")
+    # The whole path, not just the two ends. A measure that goes down and then
+    # back up has not fallen; it has wobbled, and comparing only the endpoints
+    # hides that.
+    print(f"Effective rank at soak steps {READ_POINTS}, in_stream pictures:")
+    shares = {}
+    for route, route_label in ROUTES:
+        path = [find(point, route, "in_stream")["effective_rank"]
+                for point in READ_POINTS]
+        change = path[-1] - path[0]
+        shares[route] = change / path[0] if path[0] else float("nan")
+        drawn = "  ".join(f"{value:8.4f}" for value in path)
+        print(f"  {route_label:<8}{drawn}   {change:+8.4f}  {shares[route]:+7.1%}")
+        if min(path) < min(path[0], path[-1]):
+            print(f"           the middle reading is below both ends, so this is not a"
+                  f" steady fall")
     print()
-    if fixed_change < 0 and matched_change < 0:
-        print("BOTH ROUTES FALL. The agreement with the probe is a property of the")
-        print("measure and not of the reading protocol. Stage 2A's result stands and")
-        print("can be written up. Next: fix 2,000 steps as the end point in advance")
-        print("and repeat on more seeds.")
-    elif fixed_change < 0 and matched_change > 0:
-        print("THE ROUTES DISAGREE, the same way they did on the fifteen healthy")
-        print("streams. The agreement with the probe belongs to the fixed route, so")
-        print("the claim shrinks to a statement about that protocol. The two routes")
-        print("are measuring different things on damaged models as well as healthy")
-        print("ones, and which of them is the honest reading is still open.")
+
+    # Two separate questions, because they have different answers and running
+    # them together is how a 1 percent move gets reported as a confirmation.
+    print("QUESTION 1: does the matched route flip the sign, as it did on the")
+    print("fifteen healthy streams, where a fall on 15 of 15 became a rise on 15 of 15?")
+    if shares["own"] < 0:
+        print("  NO. Both routes move the same way. The direction is not an artefact")
+        print("  of the reading protocol.")
+    elif shares["own"] > 0:
+        print("  YES. The direction belongs to the fixed route, so the agreement with")
+        print("  the probe is a statement about that protocol and not about the measure.")
     else:
-        print("Neither the expected fall nor the expected flip. Read the table above")
-        print("before deciding anything: this is a case the plan did not anticipate.")
+        print("  The matched route does not move at all.")
+    print()
+
+    print("QUESTION 2: is the matched move the same size?")
+    if shares["start"]:
+        ratio = shares["own"] / shares["start"]
+        print(f"  The fixed route moves {shares['start']:+.1%} of where it started and the")
+        print(f"  matched route {shares['own']:+.1%}, a ratio of {ratio:.2f}.")
+        if abs(ratio) < 0.25:
+            print("  So the damage is plain on one route and nearly invisible on the")
+            print("  other. A direction that agrees at a twentieth of the size is not")
+            print("  the same finding as one that agrees. With one seed and no repeated")
+            print("  readings there is no floor here to say whether a move this small is")
+            print("  the model or the measurement.")
+        else:
+            print("  The two routes move by comparable shares of their own scale, so the")
+            print("  size as well as the direction survives the route change.")
 
 print()
 if first_fixed and fixed:
