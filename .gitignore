@@ -42,3 +42,4 @@ uncle_from_scratch/outputs/
 *.egg-info/
 build/
 dist/
+env.txt

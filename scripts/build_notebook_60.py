@@ -138,7 +138,7 @@ md("## 1. Load the code")
 
 code(r'''
 from pathlib import Path
-import sys, os, json, time, shutil, subprocess, importlib.util
+import sys, os, json, time, shutil, subprocess
 
 IN_COLAB = "google.colab" in sys.modules
 
@@ -206,9 +206,12 @@ def data_home():
 
 DATA_DISK = data_home()
 
-for package in ("boto3", "tqdm"):
-    if importlib.util.find_spec(package) is None:
-        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", package], check=True)
+# Asked for by version, not by name. A machine that ships an older boto3 would
+# pass a presence check and then fail at R2Store.connect, because the checksum
+# settings this project uses need botocore 1.36 or newer. pip is quick when the
+# requirement is already met, so this runs every time.
+subprocess.run([sys.executable, "-m", "pip", "install", "--quiet",
+                "boto3>=1.36", "tqdm"], check=True)
 sys.path.insert(0, str(REPO))
 
 import torch
