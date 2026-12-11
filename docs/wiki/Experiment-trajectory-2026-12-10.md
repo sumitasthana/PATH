@@ -168,3 +168,99 @@ Two candidates, in order of what they would settle.
    and seed 2's 8.7 percent are different numbers.
 2. The other two orderings. Three seeds of `order_A` cannot tell a property of
    this architecture from a property of this task order.
+
+---
+
+# 10 December 2026, second run. All nine streams soaked
+
+## The run
+
+Notebook 62. The same soak on all three orderings, three seeds each, writing to
+notebook 60's results file under the same run label, so `order_A` resumed and
+only the six new streams ran. 405 probe runs in total. Nothing about the recipe
+changed, and the 2,000-step end point was fixed before notebook 60 ran, so the
+six new streams were judged by a rule that predates their own data.
+
+## The probe: nine of nine
+
+| Stream | Before | After | Change | Floor | Times floor |
+| --- | --- | --- | --- | --- | --- |
+| order_A seed 0 | 43.5400 | 35.0000 | -8.5400 | 2.0455 | 4.2 |
+| order_A seed 1 | 44.1400 | 36.8600 | -7.2800 | 2.8841 | 2.5 |
+| order_A seed 2 | 44.1800 | 36.7600 | -7.4200 | 1.5065 | 4.9 |
+| order_B seed 0 | 42.2400 | 37.5400 | -4.7000 | 1.4366 | 3.3 |
+| order_B seed 1 | 45.0400 | 37.1000 | -7.9400 | 2.9159 | 2.7 |
+| order_B seed 2 | 46.0200 | 36.0800 | -9.9400 | 1.6361 | 6.1 |
+| order_C seed 0 | 43.9800 | 36.8800 | -7.1000 | 1.1642 | 6.1 |
+| order_C seed 1 | 45.1000 | 37.5600 | -7.5400 | 2.2604 | 3.3 |
+| order_C seed 2 | 47.2600 | 36.1200 | -11.1400 | 2.5564 | 4.4 |
+
+Every stream passed. Mean change -7.9556, spread 1.8258. Per ordering:
+`order_A` -7.7467, `order_B` -7.5267, `order_C` -8.5933, three of three each.
+Every soak memorised, with end losses from 0.0245 to 0.1192 against a chance
+loss of 2.996. No stream is void.
+
+**The damage is a property of the architecture under this recipe, not of one
+task order.** That was the question this run existed to answer.
+
+## The indicators: eight of thirty-six, and they move as one
+
+Fixed route, in-stream pictures, 0 steps against 2,000, counted as agreement
+when the measure moved the way the probe did.
+
+| Measure | Agrees |
+| --- | --- |
+| effective rank | 2 of 9 |
+| srank | 2 of 9 |
+| dormant 0.01 | 2 of 9 |
+| dormant 0.1 | 2 of 9 |
+
+Eight of thirty-six, which is 22 percent.
+
+**The four counts are not four results.** On every one of the nine streams,
+either all four measures agree or none of them do. `order_A` seed 0 and
+`order_C` seed 1 score 4 of 4. The other seven score 0 of 4.
+
+So the three measures the literature treats as separate diagnostics behave here
+as one measure with four names. The effective number of independent tries is
+nine, not thirty-six, and that one measure was right on two of them. With nine
+tries, two is not far enough below the four or five a coin would give to call
+it worse than chance, and this record does not claim that. What it does say is
+that no one of the four adds anything the others do not already say.
+
+## The healthy spread is larger than the damage
+
+The starting values, before any soak, across the nine streams.
+
+| Quantity | Smallest | Largest | Largest over smallest | Spread as a share of the mean |
+| --- | --- | --- | --- | --- |
+| probe accuracy | 42.24 | 47.26 | 1.12 | **3.3 percent** |
+| dormant 0.1 | 0.4127 | 0.4708 | 1.14 | 4.6 percent |
+| dormant 0.01 | 0.2589 | 0.3444 | 1.33 | 9.9 percent |
+| effective rank | 1.4665 | 5.0206 | 3.42 | **47.3 percent** |
+| srank | 37 | 192 | 5.19 | **52.2 percent** |
+
+Nine models that all probe within 42.2 and 47.3, a band of 12 percent, read
+srank anywhere from 37 to 192, a factor of five.
+
+This is the clearest statement the study has produced about why these measures
+cannot be compared across models. The quantity they are supposed to stand for
+varies by 3.3 percent between healthy runs. They vary by 47 and 52 percent.
+Whatever the rank measures are tracking between one trained model and another,
+it is not the ability to learn.
+
+## What is now settled and what is not
+
+**Settled.** The soak damages every stream of every ordering. The fixed-route
+indicators track that damage on two streams of nine, and the four measures give
+one answer rather than four. The healthy spread of the rank measures is an
+order of magnitude larger than the healthy spread of the probe.
+
+**Not settled.** The matched route has been read on `order_A` only, three
+streams of the nine. On those three the dormant fractions tracked the damage
+and the rank measures did not. Whether that holds on `order_B` and `order_C` is
+the one measurement still missing, and notebook 61 reads saved models through
+both routes.
+
+**Still outstanding.** No floor on the matched route. One soak recipe. Three
+seeds per ordering where the healthy side has five.
