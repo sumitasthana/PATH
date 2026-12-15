@@ -36,9 +36,21 @@ if [ -f "$REPO/.env" ]; then
   set -a; . "$REPO/.env"; set +a
 fi
 
+# Runpod's account-level secrets arrive under a prefix: a secret named
+# R2_ENDPOINT is handed to the container as RUNPOD_SECRET_R2_ENDPOINT. Copy
+# any of those onto the plain name, so everything below this line works
+# whichever way the pod was set up.
+for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY RUNPOD_API_KEY; do
+  prefixed=RUNPOD_SECRET_$name
+  if [ -z "${!name:-}" ] && [ -n "${!prefixed:-}" ]; then
+    export "$name=${!prefixed}"
+    echo "Using $prefixed as $name"
+  fi
+done
+
 for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   if [ -z "${!name:-}" ]; then
-    echo "Missing $name. Put the three R2 values in $REPO/.env or export them."
+    echo "Missing $name. Set it as a pod secret or put it in $REPO/.env"
     exit 1
   fi
 done

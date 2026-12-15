@@ -25,6 +25,7 @@ bad rate into the result.
 """
 
 import math
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -169,6 +170,36 @@ class ProbeScoring(unittest.TestCase):
         self.assertEqual(both["n"], 2)
         self.assertEqual(one["n"], 1)
         self.assertAlmostEqual(one["mean"], 52.0)
+
+
+class Secrets(unittest.TestCase):
+    """Credentials have to be found whichever way the pod supplies them."""
+
+    def setUp(self):
+        self.names = ["R2_ENDPOINT", "RUNPOD_SECRET_R2_ENDPOINT"]
+        self.saved = {name: os.environ.pop(name, None) for name in self.names}
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+    def test_plain_name_is_found(self):
+        os.environ["R2_ENDPOINT"] = "plain"
+        self.assertEqual(common.secret("R2_ENDPOINT"), "plain")
+
+    def test_runpod_prefixed_name_is_found(self):
+        # A Runpod account-level secret named R2_ENDPOINT reaches the
+        # container as RUNPOD_SECRET_R2_ENDPOINT, and a run must not fail for
+        # that reason alone.
+        os.environ["RUNPOD_SECRET_R2_ENDPOINT"] = "prefixed"
+        self.assertEqual(common.secret("R2_ENDPOINT"), "prefixed")
+
+    def test_plain_name_wins(self):
+        os.environ["R2_ENDPOINT"] = "plain"
+        os.environ["RUNPOD_SECRET_R2_ENDPOINT"] = "prefixed"
+        self.assertEqual(common.secret("R2_ENDPOINT"), "plain")
 
 
 class BalancedSplit(unittest.TestCase):

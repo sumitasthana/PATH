@@ -127,10 +127,16 @@ def secret(name: str):
     The environment comes first so that one way of supplying these works on a
     pod, in a container and on a laptop. A missing one has to stop the script
     here rather than at the first upload, hours in.
+
+    Runpod's account-level secrets arrive under a prefix: a secret named
+    R2_ENDPOINT is handed to the container as RUNPOD_SECRET_R2_ENDPOINT. Both
+    spellings are looked for, so a pod set up either way works and nobody has
+    to find that out from a failed run.
     """
-    value = os.environ.get(name)
-    if value:
-        return value
+    for key in (name, f"RUNPOD_SECRET_{name}"):
+        value = os.environ.get(key)
+        if value:
+            return value
     env = REPO / ".env"
     if env.exists():
         for line in env.read_text(encoding="utf-8").splitlines():
