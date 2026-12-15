@@ -11,11 +11,21 @@
 # Everything writes to R2 as it goes and every script skips what is already
 # finished, so stopping this and starting it again loses at most one model.
 #
+# When the work ends, however it ends, the pod shuts itself down. Idle time
+# costs exactly what working time costs, and a run that dies at 2am should not
+# bill until morning. For that to work the pod needs RUNPOD_API_KEY in its
+# environment, with the pods:write scope. Without it the run still happens and
+# the pod is left alone with a loud warning, because a key that does not work
+# must never look like a pod that was cleaned up.
+#
 # Settings, all optional:
+#   ON_FINISH=terminate     delete the pod when the work ends. The default.
+#             stop          keep the pod and its disk, end the GPU bill only.
+#             keep          leave it running. For watching it yourself.
 #   ONLY=stage1a            run one stage only: stage1a, stage2, vgg
 #   SEEDS="0 1 2"           which seeds Stage 2 trains
 #   DATA_DISK=/dev/shm      where images and downloads go, see below
-#   LOGS=/workspace/logs    where the per-stage logs go
+#   LOGS=/root/logs         where the per-stage logs go
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +42,23 @@ for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
     exit 1
   fi
 done
+
+# Said now, not twelve hours from now. A missing key here is the difference
+# between a pod that tidies itself up and one that bills all weekend.
+if [ "${ON_FINISH:-terminate}" != keep ]; then
+  if [ -z "${RUNPOD_API_KEY:-}" ]; then
+    echo "WARNING: no RUNPOD_API_KEY, so this pod CANNOT shut itself down when"
+    echo "         the work ends. It will keep billing until you stop it in the"
+    echo "         console. Add RUNPOD_API_KEY (pods:write) to $REPO/.env to fix."
+    sleep 5
+  elif [ -z "${RUNPOD_POD_ID:-}" ]; then
+    echo "WARNING: no RUNPOD_POD_ID in the environment, so this does not look"
+    echo "         like a Runpod pod. Nothing will be shut down at the end."
+    sleep 5
+  else
+    echo "On finishing: ${ON_FINISH:-terminate} pod $RUNPOD_POD_ID"
+  fi
+fi
 
 # The images must not sit on network storage, which reads at about 15 pictures
 # a second and turns a reading job into a waiting job. Shared memory is the
@@ -53,6 +80,8 @@ ONLY=${ONLY:-all}
 
 python -m pip install --quiet "boto3>=1.36" tqdm || exit 1
 
+FAILED=0
+
 run_stage() {
   local name=$1; shift
   local log="$LOGS/$name.log"
@@ -63,11 +92,110 @@ run_stage() {
   python -u "$@" 2>&1 | tee "$log"
   local status=${PIPESTATUS[0]}
   if [ "$status" -ne 0 ]; then
+    FAILED=$((FAILED + 1))
     echo "!!! $name failed with exit code $status. Later stages still run,"
     echo "    because they do not depend on it. The log is at $log"
   fi
   return "$status"
 }
+
+# --- what happens however the run ends -------------------------------------
+# Idle time costs exactly what working time costs. A pod that shuts itself
+# down the moment the work ends, whether it finished or died, cannot be
+# forgotten about overnight.
+#
+# This runs on a normal finish, on a failure, and when something kills the
+# script, which is what the trap is for. It does not run if the machine itself
+# is yanked away, and nothing can cover that case.
+
+upload_logs() {
+  # The logs go to R2 before the pod disappears, so a run that died leaves its
+  # traceback behind. A failed upload is reported and does not stop the
+  # shutdown: the alternative is a pod that bills all night because a log could
+  # not be saved.
+  python - "$LOGS" <<'PY' || echo "Log upload failed." >&2
+import os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ["REPO"])
+from uncle.storage import R2Store
+
+store = R2Store.connect(os.environ["R2_ENDPOINT"],
+                        os.environ.get("BUCKET", "uncle-experiments"),
+                        os.environ["R2_ACCESS_KEY_ID"],
+                        os.environ["R2_SECRET_ACCESS_KEY"])
+stamp = os.environ["STAMP"]
+for path in sorted(Path(sys.argv[1]).glob("*.log")):
+    key = f"uncle/runs/revision/{stamp}/{path.name}"
+    store.upload(path, key, overwrite=True)
+    print("Uploaded", key)
+PY
+}
+
+SHUTTING_DOWN=0
+
+shut_down() {
+  # Runs exactly once. A signal exits the script and the exit trap does the
+  # work, so without this guard an interrupt would try to delete the pod twice.
+  [ "$SHUTTING_DOWN" = 1 ] && return
+  SHUTTING_DOWN=1
+  local reason=$1
+  echo
+  echo "=== $reason at $(date -u) ==="
+  echo "$FAILED stage(s) failed. Logs are in $LOGS"
+
+  export REPO STAMP
+  upload_logs
+
+  case "${ON_FINISH:-terminate}" in
+    keep)
+      echo "ON_FINISH is keep. The pod is still running AND STILL BILLING."
+      return ;;
+    stop)
+      local action=stop ;;
+    *)
+      local action=terminate ;;
+  esac
+
+  if [ -z "${RUNPOD_API_KEY:-}" ] || [ -z "${RUNPOD_POD_ID:-}" ]; then
+    echo "No RUNPOD_API_KEY or RUNPOD_POD_ID, so this pod cannot shut itself" >&2
+    echo "down. IT IS STILL BILLING. Stop it yourself in the console." >&2
+    return
+  fi
+
+  echo "Asking Runpod to $action pod $RUNPOD_POD_ID."
+  local code
+  if [ "$action" = terminate ]; then
+    # Terminate is a delete of the pod itself. Every result is already in R2,
+    # so nothing on the pod's disk is worth keeping.
+    code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+      -H "Authorization: Bearer $RUNPOD_API_KEY" \
+      "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID")
+  else
+    # Stop keeps the pod and its disk, so the GPU bill ends but the storage
+    # bill does not. In v2 every lifecycle change is the same call with the
+    # action in the body.
+    code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer $RUNPOD_API_KEY" \
+      -H "Content-Type: application/json" \
+      --data '{"action":"stop"}' \
+      "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID/action")
+  fi
+
+  # 2xx is success. Anything else means the pod is still there and still
+  # costing money, so say so loudly rather than exiting quietly.
+  case "$code" in
+    2*) echo "Pod ${action}d." ;;
+    *)  echo "The $action call returned $code. THE POD IS STILL RUNNING and" >&2
+        echo "still billing. Stop it yourself in the console." >&2 ;;
+  esac
+}
+
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+# A signal just exits; the exit trap is what shuts the pod down, so there is
+# one path for finishing, failing and being killed. The terminal closing sends
+# HUP, which is why that one is here: you can start this and walk away.
+trap 'echo; echo "Interrupted."; exit 130' INT TERM HUP
+trap 'shut_down "run ended"' EXIT
 
 # 1. No training. Finishes first, which is the point.
 if [ "$ONLY" = all ] || [ "$ONLY" = stage1a ]; then
@@ -88,5 +216,6 @@ if [ "$ONLY" = all ] || [ "$ONLY" = vgg ]; then
 fi
 
 echo
-echo "All stages attempted. Logs are in $LOGS"
+echo "All stages attempted."
 echo "Results are in R2 under uncle/indicator_protocol/ and uncle/noise_soak/"
+# The exit trap uploads the logs and shuts the pod down from here.

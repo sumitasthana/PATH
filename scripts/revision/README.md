@@ -11,12 +11,22 @@ starting it again loses at most one model.
 ## On a pod, from nothing
 
 ```bash
+cd /root
 git clone https://github.com/sumitasthana/PATH.git
 cd PATH
-printf 'R2_ENDPOINT=...\nR2_ACCESS_KEY_ID=...\nR2_SECRET_ACCESS_KEY=...\n' > .env
+printf 'R2_ENDPOINT=...\nR2_ACCESS_KEY_ID=...\nR2_SECRET_ACCESS_KEY=...\nRUNPOD_API_KEY=...\n' > .env
 pip install -r requirements.txt
 bash scripts/revision/run_all.sh
 ```
+
+Clone into `/root` and not `/workspace`. A network volume refuses the
+permission change git makes on its own lock file, and the clone dies with
+`chmod on .git/config.lock failed`. Nothing is lost by using the container
+disk: every result goes to R2, so the checkout does not need to survive the
+pod.
+
+`RUNPOD_API_KEY` needs the `pods:write` scope. It is what lets the pod shut
+itself down when the work ends.
 
 Check it works before committing a GPU-day to it. The smoke run uses tiny
 picture counts and a twenty-step soak, takes a few minutes, and writes
@@ -112,16 +122,35 @@ Rough cost, from this project's own records of a nine-group stream at 1.4 to
 2.3 hours on an A100: about 8 to 12 hours for the five ResNet50 seeds and 5 to
 8 for the three VGG seeds, plus the probing.
 
-### `run_all.sh`: all of it, in the order that gets results soonest
+### `run_all.sh`: all of it, then shut the pod down
 
 Stage 1A first, because it finishes in an hour and its numbers are the gate on
 the manuscript. The training jobs follow and use the GPU while you read them.
 
+When the work ends the pod deletes itself. That happens whether every stage
+succeeded, a stage failed, or something killed the script, because idle time
+costs exactly what working time costs and a run that dies at 2am should not
+bill until morning. The logs are uploaded to R2 first, under
+`uncle/runs/revision/`, so a run that died leaves its traceback behind.
+
+The one case it cannot cover is the machine being taken away underneath it.
+Nothing can cover that.
+
 ```bash
-bash scripts/revision/run_all.sh
+bash scripts/revision/run_all.sh                      # run, then delete the pod
+ON_FINISH=stop bash scripts/revision/run_all.sh       # keep the pod and its disk
+ON_FINISH=keep bash scripts/revision/run_all.sh       # leave it running
 ONLY=stage1a bash scripts/revision/run_all.sh
 SEEDS="0 1" ONLY=stage2 bash scripts/revision/run_all.sh
 ```
+
+`terminate`, the default, deletes the pod: no GPU bill and no storage bill.
+`stop` ends the GPU bill but keeps the pod and its disk, so it still costs
+something and you can start it again. Every result is in R2 either way.
+
+If `RUNPOD_API_KEY` is missing the run still happens and the pod is left
+alone, with a warning at the start and another at the end. A key that does not
+work must never look like a pod that was cleaned up.
 
 ## Where the results land
 
