@@ -14,9 +14,23 @@ starting it again loses at most one model.
 cd /root
 git clone https://github.com/sumitasthana/PATH.git
 cd PATH
-printf 'R2_ENDPOINT=...\nR2_ACCESS_KEY_ID=...\nR2_SECRET_ACCESS_KEY=...\nRUNPOD_API_KEY=...\n' > .env
 pip install -r requirements.txt
 bash scripts/revision/run_all.sh
+```
+
+Credentials come from the pod's own secrets. Set `R2_ENDPOINT`,
+`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `RUNPOD_API_KEY` as Runpod
+secrets on the pod and the scripts find them, under the plain name or under
+Runpod's `RUNPOD_SECRET_` prefix. A `.env` file in the checkout still works
+as a fallback if you prefer it.
+
+To rerun one stage on a fresh pod, clone again first. The checkout lives on
+the container disk, so a new pod starts with nothing:
+
+```bash
+cd /root && git clone https://github.com/sumitasthana/PATH.git && cd PATH
+pip install -r requirements.txt
+ONLY=stage1a bash scripts/revision/run_all.sh
 ```
 
 Clone into `/root` and not `/workspace`. A network volume refuses the
