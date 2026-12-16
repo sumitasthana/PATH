@@ -55,20 +55,40 @@ for name in R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   fi
 done
 
-# Said now, not twelve hours from now. A missing key here is the difference
-# between a pod that tidies itself up and one that bills all weekend.
+# Proved now, not twelve hours from now. The whole point of this script is that
+# you can start it and walk away, and that is only true if the pod can really
+# shut itself down. A key that is missing, expired, or without the pods:write
+# scope all end the same way: a pod that bills all night. A warning does not
+# cover it, because a warning scrolls off the screen and the run keeps going.
+# So ask Runpod about this pod before any work starts, and refuse to start if
+# the answer is wrong.
 if [ "${ON_FINISH:-terminate}" != keep ]; then
+  FAULT=""
   if [ -z "${RUNPOD_API_KEY:-}" ]; then
-    echo "WARNING: no RUNPOD_API_KEY, so this pod CANNOT shut itself down when"
-    echo "         the work ends. It will keep billing until you stop it in the"
-    echo "         console. Add RUNPOD_API_KEY (pods:write) to $REPO/.env to fix."
-    sleep 5
+    FAULT="RUNPOD_API_KEY is not set on this pod."
   elif [ -z "${RUNPOD_POD_ID:-}" ]; then
-    echo "WARNING: no RUNPOD_POD_ID in the environment, so this does not look"
-    echo "         like a Runpod pod. Nothing will be shut down at the end."
-    sleep 5
+    FAULT="RUNPOD_POD_ID is not set, so this does not look like a Runpod pod."
   else
-    echo "On finishing: ${ON_FINISH:-terminate} pod $RUNPOD_POD_ID"
+    PROBE=$(curl -s -m 30 -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer $RUNPOD_API_KEY" \
+      "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID")
+    case "$PROBE" in
+      2*) echo "On finishing: ${ON_FINISH:-terminate} pod $RUNPOD_POD_ID" ;;
+      *)  FAULT="Runpod answered $PROBE when asked about this pod, so the key is wrong, expired, or has no pods:write scope." ;;
+    esac
+  fi
+  if [ -n "$FAULT" ]; then
+    echo
+    echo "STOPPING BEFORE ANY WORK, because this pod could not shut itself down."
+    echo "  $FAULT"
+    echo
+    echo "Add RUNPOD_API_KEY, with the pods:write scope, to the pod's environment"
+    echo "and start this again. The three R2 secrets are not enough: the fourth"
+    echo "one is what ends the bill."
+    echo
+    echo "To run it anyway and stop the pod yourself afterwards:"
+    echo "  ON_FINISH=keep bash $0 ${*:-}"
+    exit 1
   fi
 fi
 
@@ -150,13 +170,19 @@ shut_down() {
   # work, so without this guard an interrupt would try to delete the pod twice.
   [ "$SHUTTING_DOWN" = 1 ] && return
   SHUTTING_DOWN=1
+  export REPO STAMP
+  # How the run ended is the one thing worth keeping and the one thing that
+  # used to go only to a terminal nobody was watching. Write it to a log of its
+  # own first, then upload, so the record outlives the pod.
+  finish "$1" 2>&1 | tee -a "$LOGS/runner.log"
+  upload_logs
+}
+
+finish() {
   local reason=$1
   echo
   echo "=== $reason at $(date -u) ==="
   echo "$FAILED stage(s) failed. Logs are in $LOGS"
-
-  export REPO STAMP
-  upload_logs
 
   case "${ON_FINISH:-terminate}" in
     keep)
@@ -179,14 +205,14 @@ shut_down() {
   if [ "$action" = terminate ]; then
     # Terminate is a delete of the pod itself. Every result is already in R2,
     # so nothing on the pod's disk is worth keeping.
-    code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+    code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -X DELETE \
       -H "Authorization: Bearer $RUNPOD_API_KEY" \
       "https://api.runpod.io/v2/pods/$RUNPOD_POD_ID")
   else
     # Stop keeps the pod and its disk, so the GPU bill ends but the storage
     # bill does not. In v2 every lifecycle change is the same call with the
     # action in the body.
-    code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+    code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -X POST \
       -H "Authorization: Bearer $RUNPOD_API_KEY" \
       -H "Content-Type: application/json" \
       --data '{"action":"stop"}' \
