@@ -318,7 +318,11 @@ def gate(store, rows, cache, sizes):
         for set_name in ("in_stream", "probe"):
             value = row.get(f"effective_rank_{set_name}")
             if value is not None:
-                published[(row.get("order"), row.get("seed"),
+                # The soak wrote the seed as "seed_label". Reading "seed" here
+                # gave None for every line, so all 27 readings collapsed onto
+                # 18 colliding keys and no row ever matched one.
+                seed = row.get("seed_label", row.get("seed"))
+                published[(row.get("order"), seed,
                            row.get("soaked_steps"), set_name)] = value
     print(f"{len(published)} published readings found.")
 
@@ -328,6 +332,13 @@ def gate(store, rows, cache, sizes):
     checked = failed = 0
     for row in rows:
         if row["buffers"] != "fixed" or row["n_images"] != min(sizes):
+            continue
+        # Soaked rows only. "point" counts soak steps on a soaked stream and
+        # boundaries on a healthy one, so a healthy boundary 0, which is the
+        # untrained generator, would otherwise be compared against soak step 0,
+        # which is the model after all nine tasks. Both are called 0 and they
+        # are not the same model.
+        if row["kind"] != "soaked":
             continue
         found = published.get((row["order"], row["seed"], row["point"],
                                row["images"]))

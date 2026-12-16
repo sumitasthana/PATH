@@ -24,8 +24,12 @@ split chose. Averaging over the three rates instead would mix a deliberately
 bad rate into the result.
 """
 
+import contextlib
+import io
+import json
 import math
 import os
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -254,6 +258,64 @@ class BalancedSplit(unittest.TestCase):
         labels = [index % 4 for index in range(40)]
         with self.assertRaises(RuntimeError):
             stage2_stream.balanced_split(labels, [20, 20], seed=606)
+
+
+class Gate(unittest.TestCase):
+    """The gate compares this run against the published soak.
+
+    It did neither of these things on its first run. It read the seed under
+    the wrong name, so every key it built was for seed None and nothing ever
+    matched; and once that was fixed it compared a healthy stream's boundary 0,
+    which is the untrained generator, against the soak's step 0, which is the
+    model after all nine tasks. Both are written as 0 and they are different
+    models.
+    """
+
+    class FakeStore:
+        """Stands in for R2, holding one published file written as text."""
+
+        def __init__(self, text):
+            self.text = text
+
+        def info(self, key):
+            return {"size": len(self.text)}
+
+        def download(self, key, cache):
+            path = Path(cache) / "published.jsonl"
+            path.write_text(self.text, encoding="utf-8")
+            return str(path)
+
+    PUBLISHED = json.dumps({
+        "order": "order_A", "seed_label": 3, "soaked_steps": 1000,
+        "effective_rank_in_stream": 10.0,
+    })
+
+    def run_gate(self, rows):
+        store = self.FakeStore(self.PUBLISHED)
+        with tempfile.TemporaryDirectory() as cache:
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                stage1a_matched.gate(store, rows, cache, [256, 2048])
+        return printed.getvalue()
+
+    def row(self, **kw):
+        base = {"buffers": "fixed", "n_images": 256, "kind": "soaked",
+                "order": "order_A", "seed": 3, "point": 1000,
+                "images": "in_stream", "effective_rank": 10.0}
+        base.update(kw)
+        return base
+
+    def test_the_seed_is_read_under_the_name_the_soak_wrote(self):
+        output = self.run_gate([self.row()])
+        self.assertIn("All 1 readings reproduce", output)
+        self.assertNotIn("Nothing overlapped", output)
+
+    def test_a_healthy_boundary_is_never_matched_against_a_soak_step(self):
+        # Same order, seed and number, but a healthy stream. Its value is far
+        # from the published one, so if it were compared the gate would fail.
+        rows = [self.row(kind="healthy", effective_rank=99.0)]
+        output = self.run_gate(rows)
+        self.assertIn("Nothing overlapped", output)
 
 
 if __name__ == "__main__":
