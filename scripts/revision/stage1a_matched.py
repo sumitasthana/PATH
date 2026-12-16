@@ -79,6 +79,27 @@ PUBLISHED_INDICATORS = f"uncle/noise_soak/{STUDY_ID}/{RUN_LABEL}_indicators.json
 GATE_TOLERANCE = 0.02
 
 
+def key_for(kind, order, seed, point):
+    """Where this model's weights are, or None if it needs no file.
+
+    Boundary 0 of a healthy stream is the model before any training. No
+    checkpoint was ever saved for it, because the seed alone decides it and
+    the study rebuilds it rather than storing fifteen copies of a freshly
+    initialised generator. Asking R2 for that file finds nothing, which is
+    correct and is not a missing file.
+
+    Soak step 0 is a different thing with a similar name: it is the model the
+    stream ended on, which is a real checkpoint at the starting boundary.
+    """
+    if kind == "soaked":
+        return hyper.soaked_key(STUDY_ID, RUN_LABEL, order, seed, point,
+                                source_study=SOURCE_STUDY,
+                                start_boundary=START_BOUNDARY)
+    if point == 0:
+        return None
+    return hyper.healthy_key(SOURCE_STUDY, order, seed, point)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--streams", choices=["soaked", "healthy", "both"],
@@ -178,19 +199,16 @@ def main():
     if args.smoke:
         jobs = jobs[:1]
 
-    def key_for(kind, order, seed, point):
-        if kind == "soaked":
-            return hyper.soaked_key(STUDY_ID, RUN_LABEL, order, seed, point,
-                                    source_study=SOURCE_STUDY,
-                                    start_boundary=START_BOUNDARY)
-        return hyper.healthy_key(SOURCE_STUDY, order, seed, point)
-
     # Fail now rather than an hour in, if a model this run needs is missing.
     missing = [key_for(*job) for job in jobs
-               if store.info(key_for(*job)) is None]
+               if key_for(*job) is not None
+               and store.info(key_for(*job)) is None]
     if missing:
         raise RuntimeError("Missing checkpoints in R2:\n" + "\n".join(missing))
-    print(f"{len(jobs)} models to read, every one present in R2.")
+    rebuilt = sum(1 for job in jobs if key_for(*job) is None)
+    print(f"{len(jobs)} models to read. {len(jobs) - rebuilt} come from "
+          f"checkpoints, all present in R2; {rebuilt} are untrained models "
+          f"rebuilt from their seed.")
 
     results = common.Results(
         None if args.no_upload else store,

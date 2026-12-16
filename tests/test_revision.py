@@ -37,8 +37,39 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts/revision"))
 
 import common  # noqa: E402
+import stage1a_matched  # noqa: E402
 import stage2_stream  # noqa: E402
 from uncle.plasticity_indicators import fixed_image_sets  # noqa: E402
+
+
+class CheckpointKeys(unittest.TestCase):
+    """Which models come from a file, and which are rebuilt from a seed.
+
+    This cost a whole run once. Boundary 0 of a healthy stream has no
+    checkpoint, because the seed decides it and the study never stored
+    fifteen copies of an untrained generator. Treating that as a missing file
+    stopped the run before it read anything.
+    """
+
+    def test_untrained_boundary_needs_no_file(self):
+        self.assertIsNone(stage1a_matched.key_for("healthy", "order_A", 0, 0))
+
+    def test_trained_boundaries_come_from_files(self):
+        for boundary in (9, 10):
+            key = stage1a_matched.key_for("healthy", "order_A", 3, boundary)
+            self.assertIsNotNone(key)
+            self.assertIn(f"seed_3/boundary_{boundary}.pt", key)
+
+    def test_soak_step_zero_is_a_real_checkpoint(self):
+        # Soak step 0 has a similar name and is the opposite case: it is the
+        # model the stream ended on, so it is the starting boundary's file.
+        key = stage1a_matched.key_for("soaked", "order_B", 1, 0)
+        self.assertIsNotNone(key)
+        self.assertIn(f"boundary_{stage1a_matched.START_BOUNDARY}.pt", key)
+
+    def test_later_soak_steps_have_their_own_files(self):
+        key = stage1a_matched.key_for("soaked", "order_C", 2, 2000)
+        self.assertIn("soaked_2000.pt", key)
 
 
 class RankPair(unittest.TestCase):
